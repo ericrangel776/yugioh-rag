@@ -170,7 +170,8 @@ navigation templates. (Found in step 3: Q&A rulings are `{{Ruling|Q=...|A=...|ci
 templates, which `strip_code` would delete. Render each one as a `- Q: <q> A: <a>` line before
 stripping; all other templates are dropped.) Skip `missing` files and files whose cleaned text is empty. Each chunk
 text starts with `"Rulings for <card>:\n"`. Metadata: `card_name`, `url`,
-`license` = `"CC BY-SA 4.0 (Yugipedia)"`.
+`license` = `"CC BY-SA 4.0 (Yugipedia)"`, and `fetched_at` (when the page snapshot was downloaded;
+left out if the raw file has none).
 
 `src/yugioh_rag/ingestion/pipeline.py`
 ```python

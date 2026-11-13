@@ -81,6 +81,9 @@ def ruling_file_chunks(path: Path) -> list[Chunk]:
         return []
     prefix = f"Rulings for {card}:\n"
     metadata = {"card_name": card, "url": str(record.get("url", "")), "license": LICENSE}
+    if record.get("fetched_at"):
+        # When this snapshot of the rulings page was downloaded, so answers can be dated.
+        metadata["fetched_at"] = str(record["fetched_at"])
     slug = slugify(card)
     return [
         Chunk(

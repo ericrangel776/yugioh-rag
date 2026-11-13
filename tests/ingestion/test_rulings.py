@@ -69,7 +69,20 @@ def test_rulings_chunk_text_and_metadata(tmp_path: Path) -> None:
     assert first.source == "card_rulings"
     assert first.title == ASH
     assert first.text.startswith(f"Rulings for {ASH}:\n")
-    assert first.metadata == {"card_name": ASH, "url": ASH_URL, "license": LICENSE}
+    assert first.metadata == {
+        "card_name": ASH,
+        "url": ASH_URL,
+        "license": LICENSE,
+        "fetched_at": "2026-11-12T20:00:00Z",
+    }
+
+
+def test_rulings_without_fetched_at_leave_it_out(tmp_path: Path) -> None:
+    path = write_record(tmp_path, ASH, wikitext=ash_wikitext())
+    record = json.loads(path.read_text(encoding="utf-8"))
+    del record["fetched_at"]
+    path.write_text(json.dumps(record), encoding="utf-8")
+    assert all("fetched_at" not in c.metadata for c in rulings_chunks(tmp_path))
 
 
 def test_missing_and_empty_files_are_skipped(tmp_path: Path) -> None:

@@ -1,0 +1,35 @@
+{
+  "data": [
+    {
+      "id": 14558127,
+      "name": "Ash Blossom & Joyous Spring",
+      "type": "Tuner Monster",
+      "frameType": "effect",
+      "desc": "When a card or effect is activated that includes any of these effects (Quick Effect): You can discard this card; negate that effect.\r\n● Add a card from the Deck to the hand.\r\n● Special Summon from the Deck.\r\n● Send a card from the Deck to the GY.\r\nYou can only use this effect of \"Ash Blossom & Joyous Spring\" once per turn.",
+      "race": "Zombie",
+      "attribute": "FIRE",
+      "atk": 0,
+      "def": 1800,
+      "level": 3
+    },
+    {
+      "id": 1861629,
+      "name": "Decode Talker",
+      "type": "Link Monster",
+      "frameType": "link",
+      "desc": "",
+      "race": "Cyberse",
+      "attribute": "DARK",
+      "atk": 2300,
+      "linkval": 3
+    },
+    {
+      "id": 24224830,
+      "name": "Called by the Grave",
+      "type": "Spell Card",
+      "frameType": "spell",
+      "desc": "Target 1 monster in your opponent's GY; banish it, and if you do, until the end of the next turn, its effects are negated, as well as the activated effects and effects on the field of monsters with the same original name.",
+      "race": "Quick-Play"
+    }
+  ]
+}

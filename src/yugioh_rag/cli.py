@@ -113,6 +113,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one INFO line per request is noise
+    # pypdf warns about missing optional fontTools and about rotated text, which the
+    # rulebook loader handles itself; both are noise for the rulebook.
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
     try:
         settings = load_settings()
     except ValueError as exc:

@@ -11,7 +11,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - Lint: `uv run ruff check .` / format: `uv run ruff format .`
 - Type check: `uv run mypy`
 - Full check (also run by the stop hook): `uv run ruff check . && uv run mypy && uv run pytest -q`
-- Run the app: TODO (no entry point yet)
+- Fetch raw data (network): `uv run yugioh-rag fetch [--limit N] [--cards FILE] [--refresh] [--skip-cards]`
+- Build chunks (offline): `uv run yugioh-rag ingest [--rulebook PATH] [--rulebook-edition N] [--out PATH]`
+  -> `data/processed/chunks.jsonl`. The rulebook PDF is placed by hand at `data/raw/rulebook.pdf`.
 
 ## Stack
 - Python >=3.12, uv for packages and environments, pytest, ruff, mypy (strict).
@@ -20,7 +22,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 
 ## Architecture
 - `src/yugioh_rag/config.py` - the only module that reads env vars and settings
-- `src/yugioh_rag/ingestion/` - load and chunk the rulebook and card rulings
+- `src/yugioh_rag/cli.py` - `yugioh-rag` console script (`fetch`, `ingest`)
+- `src/yugioh_rag/ingestion/` - fetch (network, `fetch.py`) and chunk (offline) the rulebook,
+  card text, and card rulings; `pipeline.py` writes `chunks.jsonl`
 - `src/yugioh_rag/retrieval/` - embed, index (Chroma), and search chunks
 - `src/yugioh_rag/llm/` - provider interface; one module per vendor SDK
 - `tests/` - pytest suite; no network calls (mock at the provider boundary)

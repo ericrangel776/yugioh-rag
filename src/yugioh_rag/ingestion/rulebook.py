@@ -8,7 +8,7 @@ import logging
 import re
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +24,8 @@ logger = logging.getLogger(__name__)
 class Section:
     title: str
     text: str
-    start_page: int  # 1-based
+    start_page: int  # 1-based PDF page
+    printed_page: int | None = None  # page number printed in the book, when known
 
 
 def _join_pages(page_texts: list[str], start: int, end: int) -> str:
@@ -93,8 +94,10 @@ class Line:
     """One line of page text in reading order, flagged if it is a section heading."""
 
     text: str
-    page: int  # 1-based
+    page: int  # 1-based PDF page
     heading: bool = False
+    half: int = 0  # 0 = left page of a spread (or a single page), 1 = right page
+    printed_page: int | None = None
 
 
 def sections_from_lines(lines: list[Line]) -> list[Section]:
@@ -102,13 +105,14 @@ def sections_from_lines(lines: list[Line]) -> list[Section]:
     become "Introduction". Sections without body text are dropped."""
     sections: list[Section] = []
     body: list[str] = []
-    title, start = "Introduction", lines[0].page if lines else 1
+    title = "Introduction"
+    start, printed = (lines[0].page, lines[0].printed_page) if lines else (1, None)
     for line in lines + [Line("", 0, heading=True)]:  # sentinel flushes the last one
         if line.heading:
             text = "\n".join(body).strip()
             if text:
-                sections.append(Section(title, text, start))
-            title, start, body = line.text, line.page, []
+                sections.append(Section(title, text, start, printed))
+            title, start, printed, body = line.text, line.page, line.printed_page, []
         else:
             body.append(line.text)
     return sections
@@ -392,15 +396,31 @@ def _keep(text: str) -> bool:
     return bool(cleaned) and not cleaned.isdigit()
 
 
-def _page_lines(page: PageObject, page_number: int) -> list[Line]:
-    """Page text as lines in reading order, with heading lines flagged."""
+def _footer_number(rows: list[str]) -> int | None:
+    """The page number printed at the bottom of a page: its last non-blank row, if that
+    row is only a number."""
+    for row in reversed(rows):
+        text = row.strip()
+        if text:
+            return int(text) if text.isdigit() and len(text) <= 3 else None
+    return None
+
+
+def _page_lines(page: PageObject, page_number: int) -> tuple[list[Line], list[int | None]]:
+    """Page text as lines in reading order, with heading lines flagged.
+
+    Also returns the footer number found on each side (one entry for a single page,
+    two for a spread); `printed_page_numbers` decides which footers to trust.
+    """
     grid = page.extract_text(extraction_mode="layout").splitlines()
     cut: int | None
     if float(page.mediabox.width) > float(page.mediabox.height) * 1.2:  # two-page spread
         left_rows, right_rows, cut = split_spread(grid)
         blocks = xy_cut(left_rows) + xy_cut(right_rows, left=cut)
+        footers = [_footer_number(left_rows), _footer_number(right_rows)]
     else:
         blocks, cut = xy_cut(grid), None
+        footers = [_footer_number(grid)]
     # Clean each line; drop blank lines and bare numbers (printed page numbers, figure
     # callouts) before anything else, so they cannot anchor headings or labels.
     blocks = [
@@ -410,13 +430,13 @@ def _page_lines(page: PageObject, page_number: int) -> list[Line]:
     blocks = [block for block in blocks if block]
     texts = [line.text for block in blocks for line in block]
     if not texts:
-        return []
+        return [], footers
     overprinted = sum(1 for t in texts if _undouble(t) != t) / len(texts)
     if overprinted >= OVERPRINT_SHARE:
         logger.info(
             "Skipping page %d: %.0f%% of lines are overprinted", page_number, overprinted * 100
         )
-        return []
+        return [], footers
 
     # Map PDF coordinates onto the grid: both axes are close to linear in layout mode.
     box = page.mediabox
@@ -435,14 +455,35 @@ def _page_lines(page: PageObject, page_number: int) -> list[Line]:
 
     out: list[Line] = []
     for block in blocks:
+        half = 1 if cut is not None and block[0].col >= cut else 0
         for line in block:
             text = _undouble(line.text)
             if (line.row, line.col) in headings:
-                out.append(Line(re.sub(r"^\W+", "", text), page_number, heading=True))
+                title = re.sub(r"^\W+", "", text)
+                out.append(Line(title, page_number, heading=True, half=half))
             else:
-                out.append(Line(text, page_number))
-        out.append(Line("", page_number))  # blank line between blocks = paragraph break
-    return out
+                out.append(Line(text, page_number, half=half))
+        out.append(Line("", page_number, half=half))  # blank line between blocks
+    return out, footers
+
+
+def printed_page_numbers(footers: list[int | None]) -> list[int | None]:
+    """Resolve the printed page number of every page side, in document order.
+
+    `footers` holds the number found at the bottom of each side (a spread has two
+    sides). Printed numbers rise by one per side, so each footer implies an offset
+    (number - position). The most common offset wins; footers that disagree (the
+    "Version 10" on a cover, a stray table-of-contents number) are ignored. Sides
+    without a footer get position + offset when that falls inside the range of the
+    trusted footers; anything else stays None.
+    """
+    offsets = Counter(n - k for k, n in enumerate(footers) if n is not None)
+    if not offsets:
+        return [None] * len(footers)
+    offset = offsets.most_common(1)[0][0]
+    trusted = [n for k, n in enumerate(footers) if n is not None and n - k == offset]
+    low, high = min(trusted), max(trusted)
+    return [k + offset if low <= k + offset <= high else None for k in range(len(footers))]
 
 
 def load_rulebook(pdf_path: Path) -> list[Section]:
@@ -456,7 +497,15 @@ def load_rulebook(pdf_path: Path) -> list[Section]:
     if outline:
         page_texts = [_clean_page(page.extract_text() or "") for page in reader.pages]
         return sections_from_pages(outline, page_texts)
-    lines = [line for i, page in enumerate(reader.pages, 1) for line in _page_lines(page, i)]
+    lines: list[Line] = []
+    footers: list[int | None] = []
+    for i, page in enumerate(reader.pages, 1):
+        page_lines, page_footers = _page_lines(page, i)
+        first_side = len(footers)  # index of this page's first side in the whole book
+        footers.extend(page_footers)
+        lines.extend(replace(line, half=first_side + line.half) for line in page_lines)
+    printed = printed_page_numbers(footers)
+    lines = [replace(line, printed_page=printed[line.half]) for line in lines]
     if any(line.heading for line in lines):
         return sections_from_lines(lines)
     logger.warning("No outline or headings found in %s; using one section per page", pdf_path)
@@ -468,16 +517,47 @@ def _clean_page(text: str) -> str:
     return unicodedata.normalize("NFKC", text)
 
 
-def rulebook_chunks(sections: list[Section]) -> list[Chunk]:
+_EDITION_IN_TEXT = re.compile(r"\bVersion\s+(\d+(?:\.\d+)?)\b", re.IGNORECASE)
+_EDITION_IN_TITLE = re.compile(r"(?:^|[_\s-])V(\d+(?:\.\d+)?)(?=$|[_\s.-])", re.IGNORECASE)
+
+
+def normalize_edition(edition: str) -> str | None:
+    """'Version 10', 'v10', ' 10 ' -> '10'. Blank -> None."""
+    text = re.sub(r"^\s*(?:version|v)\s*", "", edition.strip(), flags=re.IGNORECASE)
+    return text.strip() or None
+
+
+def parse_edition(cover_text: str, title: str | None) -> str | None:
+    """Edition from 'Version N' on the cover, else from a 'V10' token in the PDF title."""
+    match = _EDITION_IN_TEXT.search(cover_text) or _EDITION_IN_TITLE.search(title or "")
+    return match.group(1) if match else None
+
+
+def detect_edition(pdf_path: Path) -> str | None:
+    """Read the edition from the rulebook PDF's cover page or title metadata."""
+    reader = PdfReader(pdf_path)
+    cover = (reader.pages[0].extract_text() or "") if reader.pages else ""
+    title = reader.metadata.title if reader.metadata else None
+    return parse_edition(cover, title)
+
+
+def rulebook_chunks(sections: list[Section], edition: str | None = None) -> list[Chunk]:
+    """Chunks for each section. With an edition, it goes in the metadata and the ids
+    (rulebook:v10-...), so several editions can be indexed side by side later."""
     chunks: list[Chunk] = []
     seen: Counter[str] = Counter()
+    prefix = f"v{edition} " if edition else ""
     for section in sections:
         # Start page is in the slug so repeated titles stay unique; a counter covers
         # the same title appearing twice on one page.
-        key = f"{section.start_page} {section.title}"
+        key = f"{prefix}{section.start_page} {section.title}"
         seen[key] += 1
         slug = slugify(key if seen[key] == 1 else f"{key} {seen[key]}")
         metadata = {"page": str(section.start_page), "section": section.title}
+        if section.printed_page is not None:
+            metadata["printed_page"] = str(section.printed_page)
+        if edition:
+            metadata["edition"] = edition
         for i, piece in enumerate(split_text(section.text)):
             chunks.append(
                 Chunk(

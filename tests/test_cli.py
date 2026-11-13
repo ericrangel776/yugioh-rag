@@ -125,13 +125,16 @@ def test_no_command_is_an_argument_error() -> None:
 def test_ingest_prints_counts_and_uses_default_paths(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    seen: dict[str, Path | None] = {}
+    seen: dict[str, Path | str | None] = {}
 
     def fake_ingest(
-        raw_dir: Path, out_path: Path, rulebook_path: Path | None = None
+        raw_dir: Path,
+        out_path: Path,
+        rulebook_path: Path | None = None,
+        rulebook_edition: str | None = None,
     ) -> IngestStats:
-        seen.update(raw=raw_dir, out=out_path, rulebook=rulebook_path)
-        return IngestStats(rulebook=4, card_text=3, card_rulings=2, skipped_files=["bad.json"])
+        seen.update(raw=raw_dir, out=out_path, rulebook=rulebook_path, edition=rulebook_edition)
+        return IngestStats(4, 3, 2, ["bad.json"], rulebook_edition="10")
 
     monkeypatch.setattr(cli, "run_ingest", fake_ingest)
     assert cli.main(["ingest"]) == 0
@@ -139,9 +142,11 @@ def test_ingest_prints_counts_and_uses_default_paths(
         "raw": data_dir / "raw",
         "out": data_dir / "processed" / "chunks.jsonl",
         "rulebook": data_dir / "raw" / "rulebook.pdf",
+        "edition": None,
     }
     out = capsys.readouterr().out
-    assert "rulebook: 4" in out and "card_text: 3" in out and "card_rulings: 2" in out
+    assert "rulebook: 4 (edition 10)" in out
+    assert "card_text: 3" in out and "card_rulings: 2" in out
     assert "bad.json" in out
     assert "chunks.jsonl" in out
 
@@ -149,17 +154,21 @@ def test_ingest_prints_counts_and_uses_default_paths(
 def test_ingest_custom_paths(
     data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: dict[str, Path | None] = {}
+    seen: dict[str, Path | str | None] = {}
 
     def fake_ingest(
-        raw_dir: Path, out_path: Path, rulebook_path: Path | None = None
+        raw_dir: Path,
+        out_path: Path,
+        rulebook_path: Path | None = None,
+        rulebook_edition: str | None = None,
     ) -> IngestStats:
-        seen.update(out=out_path, rulebook=rulebook_path)
+        seen.update(out=out_path, rulebook=rulebook_path, edition=rulebook_edition)
         return IngestStats(1, 0, 0, [])
 
     monkeypatch.setattr(cli, "run_ingest", fake_ingest)
-    assert cli.main(["ingest", "--rulebook", "rb.pdf", "--out", "o.jsonl"]) == 0
-    assert seen == {"out": Path("o.jsonl"), "rulebook": Path("rb.pdf")}
+    argv = ["ingest", "--rulebook", "rb.pdf", "--out", "o.jsonl", "--rulebook-edition", "9"]
+    assert cli.main(argv) == 0
+    assert seen == {"out": Path("o.jsonl"), "rulebook": Path("rb.pdf"), "edition": "9"}
 
 
 def test_ingest_returns_1_when_no_sources(

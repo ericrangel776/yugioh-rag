@@ -10,10 +10,14 @@ from yugioh_rag.ingestion.rulebook import (
     Section,
     _clean,
     _undouble,
+    detect_edition,
     insert_labels,
     is_heading_style,
     load_rulebook,
     mark_headings,
+    normalize_edition,
+    parse_edition,
+    printed_page_numbers,
     read_outline,
     rulebook_chunks,
     sections_from_lines,
@@ -117,6 +121,72 @@ def test_rulebook_chunks_same_title_twice_on_one_page_gets_unique_ids() -> None:
     assert len({c.id for c in chunks}) == 2
 
 
+def test_rulebook_chunks_with_edition_and_printed_page() -> None:
+    (chunk,) = rulebook_chunks([Section("The Chain", "text", 25, 44)], edition="10")
+    assert chunk.metadata == {
+        "page": "25",
+        "printed_page": "44",
+        "section": "The Chain",
+        "edition": "10",
+    }
+    assert chunk.id.startswith("rulebook:v10-25-the-chain-")
+
+
+def test_same_section_in_two_editions_gets_different_ids() -> None:
+    section = Section("The Chain", "text", 25)
+    (v9,) = rulebook_chunks([section], edition="9")
+    (v10,) = rulebook_chunks([section], edition="10")
+    assert v9.id != v10.id
+
+
+def test_printed_page_numbers_follow_the_majority_offset() -> None:
+    # cover (single side) with "10" from "Version 10", an unnumbered spread, then 1..6
+    footers = [10, None, None, None, 1, 2, 3, None, 5, 6]
+    assert printed_page_numbers(footers) == [None, None, None, None, 1, 2, 3, 4, 5, 6]
+
+
+def test_printed_page_numbers_ignore_a_stray_number() -> None:
+    assert printed_page_numbers([34, 2, 3, 4, 5]) == [None, 2, 3, 4, 5]
+
+
+def test_printed_page_numbers_without_footers() -> None:
+    assert printed_page_numbers([None, None]) == [None, None]
+    assert printed_page_numbers([]) == []
+
+
+@pytest.mark.parametrize(
+    ("cover", "title", "expected"),
+    [
+        ("OFFICIAL RULEBOOK Version 10", "SD_RuleBook_EN_V10.indd", "10"),
+        ("OFFICIAL RULEBOOK version 9.1", None, "9.1"),
+        ("OFFICIAL RULEBOOK", "SD_RuleBook_EN_V10.indd", "10"),
+        ("OFFICIAL RULEBOOK", "Rulebook v8", "8"),
+        ("OFFICIAL RULEBOOK", "Advanced Rules", None),
+        ("", None, None),
+    ],
+)
+def test_parse_edition(cover: str, title: str | None, expected: str | None) -> None:
+    assert parse_edition(cover, title) == expected
+
+
+def test_detect_edition_reads_pdf_title(tmp_path: Path) -> None:
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=300)
+    writer.add_metadata({"/Title": "SD_RuleBook_EN_V7.indd"})
+    pdf = tmp_path / "rulebook.pdf"
+    with pdf.open("wb") as fh:
+        writer.write(fh)
+    assert detect_edition(pdf) == "7"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("10", "10"), ("v10", "10"), ("Version 9", "9"), (" V 8.1 ", "8.1"), ("  ", None)],
+)
+def test_normalize_edition(raw: str, expected: str | None) -> None:
+    assert normalize_edition(raw) == expected
+
+
 # --- Heading detection for PDFs without an outline (the official rulebook has none) ---
 
 
@@ -139,6 +209,20 @@ def test_sections_from_lines_splits_at_headings() -> None:
 
 def test_sections_from_lines_empty_input() -> None:
     assert sections_from_lines([]) == []
+
+
+def test_sections_take_the_printed_page_of_their_heading() -> None:
+    lines = [
+        Line("Intro", 1, printed_page=None),
+        Line("Battle Phase", 21, heading=True, printed_page=37),
+        Line("Battle text", 21, printed_page=37),
+        Line("More battle text", 22, printed_page=38),
+    ]
+    sections = sections_from_lines(lines)
+    assert [(s.title, s.printed_page) for s in sections] == [
+        ("Introduction", None),
+        ("Battle Phase", 37),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -340,7 +424,8 @@ def make_spread_pdf(path: Path) -> None:
     text("B", 8, 270, 270, "Some cards activate here.")
     text("B", 8, 120, 150, "Rotated diagram label", rotate=True)
     text("B", 8, 5, 150, "Chapter Tab", rotate=True)  # on the page edge
-    text("B", 8, 120, 20, "18")  # printed page number
+    text("B", 8, 120, 20, "18")  # printed page numbers in the footers
+    text("B", 8, 360, 20, "19")
     stream = DecodedStreamObject()
     stream.set_data("\n".join(ops).encode("latin-1"))
     page[NameObject("/Contents")] = writer._add_object(stream)
@@ -352,9 +437,9 @@ def test_load_rulebook_without_outline_detects_headings(tmp_path: Path) -> None:
     pdf = tmp_path / "rulebook.pdf"
     make_spread_pdf(pdf)
     sections = load_rulebook(pdf)
-    assert [(s.title, s.start_page) for s in sections] == [
-        ("Draw Phase", 1),
-        ("Standby Phase", 1),
+    assert [(s.title, s.start_page, s.printed_page) for s in sections] == [
+        ("Draw Phase", 1, 18),
+        ("Standby Phase", 1, 19),
     ]
     draw, standby = sections
     assert draw.text.split("\n\n") == ["The turn player draws 1 card.", "Rotated diagram label"]

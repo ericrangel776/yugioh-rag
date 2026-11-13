@@ -12,7 +12,7 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - Type check: `uv run mypy`
 - Full check (also run by the stop hook): `uv run ruff check . && uv run mypy && uv run pytest -q`
 - Fetch raw data (network): `uv run yugioh-rag fetch [--limit N] [--cards FILE] [--refresh] [--skip-cards]`
-- Build chunks (offline): `uv run yugioh-rag ingest [--rulebook PATH] [--out PATH]`
+- Build chunks (offline): `uv run yugioh-rag ingest [--rulebook PATH] [--rulebook-edition N] [--out PATH]`
   -> `data/processed/chunks.jsonl`. The rulebook PDF is placed by hand at `data/raw/rulebook.pdf`.
 
 ## Stack

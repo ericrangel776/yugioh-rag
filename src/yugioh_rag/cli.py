@@ -48,6 +48,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--rulebook", type=Path, help="Rulebook PDF (default <data_dir>/raw/rulebook.pdf)."
     )
     ingest.add_argument(
+        "--rulebook-edition",
+        help="Rulebook edition, e.g. 10 (default: read from the PDF cover or title).",
+    )
+    ingest.add_argument(
         "--out", type=Path, help="Output file (default <data_dir>/processed/chunks.jsonl)."
     )
     return parser
@@ -95,11 +99,14 @@ def _cmd_ingest(args: argparse.Namespace, settings: Settings) -> int:
     rulebook: Path = args.rulebook or raw_dir / "rulebook.pdf"
     out: Path = args.out or settings.data_dir / "processed" / "chunks.jsonl"
     try:
-        stats = run_ingest(raw_dir, out, rulebook_path=rulebook)
+        stats = run_ingest(
+            raw_dir, out, rulebook_path=rulebook, rulebook_edition=args.rulebook_edition
+        )
     except NoSourcesError as exc:
         print(f"Nothing to ingest: {exc}", file=sys.stderr)
         return 1
-    print(f"rulebook: {stats.rulebook}")
+    edition = f" (edition {stats.rulebook_edition})" if stats.rulebook_edition else ""
+    print(f"rulebook: {stats.rulebook}{edition}")
     print(f"card_text: {stats.card_text}")
     print(f"card_rulings: {stats.card_rulings}")
     for path in stats.skipped_files:

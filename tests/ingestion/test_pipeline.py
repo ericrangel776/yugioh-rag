@@ -35,8 +35,9 @@ def fake_rulebook(monkeypatch: pytest.MonkeyPatch, raw_dir: Path) -> Path:
     """A placeholder PDF path plus a stubbed parser (PDF parsing is tested separately)."""
     pdf = raw_dir / "rulebook.pdf"
     pdf.write_bytes(b"%PDF placeholder")
-    sections = [Section("The Chain", "Chain text.", 12), Section("Damage Step", "Damage.", 20)]
+    sections = [Section("The Chain", "Chain text.", 12, 21), Section("Damage Step", "Damage.", 20)]
     monkeypatch.setattr(pipeline, "load_rulebook", lambda path: sections)
+    monkeypatch.setattr(pipeline, "detect_edition", lambda path: "10")
     return pdf
 
 
@@ -78,8 +79,50 @@ def test_explicit_rulebook_path_is_used(
         return [Section("Intro", "text", 1)]
 
     monkeypatch.setattr(pipeline, "load_rulebook", fake_load)
+    monkeypatch.setattr(pipeline, "detect_edition", lambda path: "10")
     stats = run_ingest(raw_dir, tmp_path / "chunks.jsonl", rulebook_path=pdf)
     assert seen == [pdf] and stats.rulebook == 1
+
+
+def test_rulebook_chunks_carry_detected_edition_and_printed_page(
+    raw_dir: Path, tmp_path: Path, fake_rulebook: Path
+) -> None:
+    out = tmp_path / "chunks.jsonl"
+    stats = run_ingest(raw_dir, out)
+    assert stats.rulebook_edition == "10"
+    chain, damage = read_chunks(out)
+    assert chain.metadata == {
+        "page": "12",
+        "printed_page": "21",
+        "section": "The Chain",
+        "edition": "10",
+    }
+    assert chain.id.startswith("rulebook:v10-12-the-chain-")
+    assert "printed_page" not in damage.metadata  # unknown printed page is left out
+
+
+def test_edition_override_wins_and_is_normalized(
+    raw_dir: Path, tmp_path: Path, fake_rulebook: Path
+) -> None:
+    out = tmp_path / "chunks.jsonl"
+    stats = run_ingest(raw_dir, out, rulebook_edition="Version 9")
+    assert stats.rulebook_edition == "9"
+    assert all(c.metadata["edition"] == "9" for c in read_chunks(out))
+
+
+def test_undetected_edition_warns_and_is_left_out(
+    raw_dir: Path,
+    tmp_path: Path,
+    fake_rulebook: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(pipeline, "detect_edition", lambda path: None)
+    out = tmp_path / "chunks.jsonl"
+    stats = run_ingest(raw_dir, out)
+    assert stats.rulebook_edition is None
+    assert "--rulebook-edition" in caplog.text
+    assert all("edition" not in c.metadata for c in read_chunks(out))
 
 
 def test_all_sources_missing_raises_and_keeps_old_output(raw_dir: Path, tmp_path: Path) -> None:

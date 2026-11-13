@@ -12,7 +12,12 @@ from pypdf.errors import PyPdfError
 from yugioh_rag.ingestion.cards import card_text_chunks
 from yugioh_rag.ingestion.fetch import cardinfo_path, rulings_dir
 from yugioh_rag.ingestion.models import Chunk
-from yugioh_rag.ingestion.rulebook import load_rulebook, rulebook_chunks
+from yugioh_rag.ingestion.rulebook import (
+    detect_edition,
+    load_rulebook,
+    normalize_edition,
+    rulebook_chunks,
+)
 from yugioh_rag.ingestion.rulings import rulings_chunks
 
 logger = logging.getLogger(__name__)
@@ -28,18 +33,24 @@ class IngestStats:
     card_text: int = 0
     card_rulings: int = 0
     skipped_files: list[str] = field(default_factory=list)
+    rulebook_edition: str | None = None
 
 
-def _rulebook(path: Path, skipped: list[str]) -> list[Chunk]:
+def _rulebook(path: Path, edition: str | None, stats: IngestStats) -> list[Chunk]:
+    """Rulebook chunks. `edition` overrides the edition detected from the PDF."""
     if not path.exists():
         logger.warning("Rulebook not found at %s; skipping it", path)
         return []
     try:
-        return rulebook_chunks(load_rulebook(path))
+        sections = load_rulebook(path)
+        stats.rulebook_edition = edition or detect_edition(path)
     except (PyPdfError, ValueError) as exc:
         logger.warning("Could not read rulebook %s: %s", path, exc)
-        skipped.append(str(path))
+        stats.skipped_files.append(str(path))
         return []
+    if stats.rulebook_edition is None:
+        logger.warning("Could not detect the rulebook edition of %s; pass --rulebook-edition", path)
+    return rulebook_chunks(sections, stats.rulebook_edition)
 
 
 def _cards(path: Path, skipped: list[str]) -> list[Chunk]:
@@ -75,10 +86,19 @@ def _write_jsonl_atomic(chunks: list[Chunk], out_path: Path) -> None:
         raise
 
 
-def run_ingest(raw_dir: Path, out_path: Path, rulebook_path: Path | None = None) -> IngestStats:
-    """Rebuild out_path from scratch from all raw sources."""
+def run_ingest(
+    raw_dir: Path,
+    out_path: Path,
+    rulebook_path: Path | None = None,
+    rulebook_edition: str | None = None,
+) -> IngestStats:
+    """Rebuild out_path from scratch from all raw sources.
+
+    `rulebook_edition` (e.g. "10") overrides the edition detected from the PDF.
+    """
     stats = IngestStats()
-    rulebook = _rulebook(rulebook_path or raw_dir / "rulebook.pdf", stats.skipped_files)
+    edition = normalize_edition(rulebook_edition) if rulebook_edition else None
+    rulebook = _rulebook(rulebook_path or raw_dir / "rulebook.pdf", edition, stats)
     cards = _cards(cardinfo_path(raw_dir), stats.skipped_files)
     rulings = _rulings(rulings_dir(raw_dir), stats.skipped_files)
     stats.rulebook, stats.card_text, stats.card_rulings = len(rulebook), len(cards), len(rulings)

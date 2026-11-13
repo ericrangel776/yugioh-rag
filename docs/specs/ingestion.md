@@ -135,7 +135,16 @@ def rulebook_chunks(sections: list[Section]) -> list[Chunk]: ...
   of lines are overprinted text (the back cover) are skipped. Text is NFKC-normalized so
   ligatures like "ﬁ" become "fi".
 - No outline and no headings detected: one section per page, titled `"Page N"`.
-- Chunk metadata: `page` (start page), `section`.
+- Chunk metadata: `page` (start PDF page), `section`, plus when known:
+  - `printed_page`: the page number printed in the book where the section starts. The
+    rulebook prints two pages per PDF page, so its own cross-references ("see page 46")
+    use these numbers. Read from each page side's footer; footers are trusted only if
+    they agree with the most common numbering offset, and gaps inside the numbered range
+    are filled from that offset (`printed_page_numbers`).
+  - `edition`: e.g. `"10"`, from `--rulebook-edition` if given, else "Version N" on the
+    cover, else a `V10` token in the PDF title. Not found: warn and leave it out.
+- Rulebook chunk ids include the edition (`rulebook:v10-<page>-<title>-<hash>:<n>`) so
+  several editions can be indexed side by side later. Ingest still takes one PDF.
 
 `src/yugioh_rag/ingestion/cards.py`
 ```python
@@ -183,8 +192,9 @@ def main(argv: list[str] | None = None) -> int: ...
 - `yugioh-rag fetch [--limit N (default 20)] [--cards FILE] [--refresh] [--skip-cards]`:
   fetches cardinfo (unless cached or `--skip-cards`), then rulings. Prints the FetchReport.
   Exit code 1 if `failed` is non-empty, else 0.
-- `yugioh-rag ingest [--rulebook PATH (default <data_dir>/raw/rulebook.pdf)] [--out PATH]`:
-  prints the counts per source and the output path. Exit code 1 on `NoSourcesError`.
+- `yugioh-rag ingest [--rulebook PATH (default <data_dir>/raw/rulebook.pdf)]
+  [--rulebook-edition EDITION] [--out PATH]`: prints the counts per source (with the
+  rulebook edition) and the output path. Exit code 1 on `NoSourcesError`.
 - In `pyproject.toml`: `[project.scripts] yugioh-rag = "yugioh_rag.cli:main"`. `main` is
   wrapped so that `sys.exit(main())` works.
 - Use `print` for CLI output only; modules use `logging`.
@@ -222,6 +232,15 @@ ingest: rulebook.pdf -> sections -> split_text -> Chunks ┐
 | All sources empty | `NoSourcesError`, exit 1, previous output kept |
 | `--limit 0` | Fetch no rulings (cardinfo only) |
 | `--cards` file empty or missing | argparse error, exit 2 |
+| Rulebook edition not detected | Warn; chunks have no `edition` and ids no `v<N>-` prefix |
+| Page side without a printed number (cover, inside cover) | No `printed_page` |
+
+## Future ideas (not built)
+- Older rulebook editions side by side: ids already carry the edition; ingest would need
+  to accept several PDFs (e.g. `data/raw/rulebooks/*.pdf`).
+- A `format` field on every chunk (TCG, OCG, Speed Duel, ...), e.g. tagging rulings by
+  their Yugipedia section ("OCG Rulings" vs "TCG Rulings"), so answers can be filtered
+  by game format.
 
 ## Steps
 1. **Dependencies and config.** `uv add httpx pypdf mwparserfromhell`. Implement `config.py`

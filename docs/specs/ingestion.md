@@ -124,7 +124,17 @@ def rulebook_chunks(sections: list[Section]) -> list[Chunk]: ...
 - A section covers pages from its start to the next entry's start (exclusive). The last
   section runs to the end. Sort the outline by page; for duplicate start pages, keep the
   later entry. Text before the first entry becomes a section titled `"Introduction"`.
-- No outline: one section per page, titled `"Page N"`.
+- No outline (the case for the official rulebook, found when ingesting it): detect headings
+  from font styles instead. Each page's text comes from pypdf layout mode, two-page spreads
+  are cut at the gutter, and a recursive XY-cut puts columns, sub-columns, and diagram labels
+  in reading order. Runs styled as headings (9-10pt Matrix ExtraBold, 13pt+ Matrix Bold, Belwe
+  Bold; not chapter tabs, numbers, sentences, or callouts) are matched to the nearest line
+  with the same letters, and every heading line starts a section (`sections_from_lines`).
+  Rotated diagram labels, which layout mode drops, are re-inserted as their own paragraph next
+  to the nearest block; rotated chapter tabs on the page edges are dropped. Pages where 30%+
+  of lines are overprinted text (the back cover) are skipped. Text is NFKC-normalized so
+  ligatures like "ﬁ" become "fi".
+- No outline and no headings detected: one section per page, titled `"Page N"`.
 - Chunk metadata: `page` (start page), `section`.
 
 `src/yugioh_rag/ingestion/cards.py`
@@ -192,7 +202,10 @@ ingest: rulebook.pdf -> sections -> split_text -> Chunks ┐
 | Case | Behavior |
 |---|---|
 | `rulebook.pdf` missing | Warn, 0 rulebook chunks, continue |
-| PDF has no outline | One section per page ("Page N") |
+| PDF has no outline | Headings detected from font styles; none found: one section per page ("Page N") |
+| Two-page spreads, multi-column pages | Cut at the gutter, then XY-cut into blocks in reading order |
+| Rotated text | Diagram labels kept as their own paragraph; chapter tabs on page edges dropped |
+| Overprinted page (back cover) | Skipped and logged |
 | Page with no extractable text | Contributes nothing; a section that ends up empty is dropped |
 | `cardinfo.json` missing at ingest | Warn, 0 card text chunks |
 | `cardinfo.json` missing at fetch with `--skip-cards` and no `--cards` | Error: need a card list, exit 2 (argparse error) |

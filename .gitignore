@@ -21,3 +21,6 @@ build/
 
 # Local vector index (Chroma)
 data/index/
+# Raw downloads and ingestion output
+data/raw/
+data/processed/

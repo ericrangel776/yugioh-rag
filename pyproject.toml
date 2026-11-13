@@ -3,7 +3,11 @@ name = "yugioh-rag"
 version = "0.1.0"
 description = "Answers Yu-Gi-Oh rulebook and card-ruling questions with retrieval-augmented generation."
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "httpx>=0.28.1",
+    "mwparserfromhell>=0.7.2",
+    "pypdf>=7.0.1",
+]
 
 [dependency-groups]
 dev = [

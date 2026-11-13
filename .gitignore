@@ -4,3 +4,20 @@
 CLAUDE.local.md
 # Python bytecode (hooks and your own code)
 __pycache__/
+
+# --- Python project ---
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Secrets: only the example file is committed
+.env
+.env.*
+!.env.example
+
+# Local vector index (Chroma)
+data/index/

@@ -5,11 +5,25 @@ retrieval-augmented generation (RAG): it finds the relevant rules and rulings, t
 has an LLM answer from them. The LLM provider is designed to be swappable.
 
 ## Commands
-- TODO: setup, run, test all, test one, lint/format, type check (after libraries are picked)
+- Setup: `uv sync` (creates `.venv` from `uv.lock`)
+- Test all: `uv run pytest -q`
+- Test one: `uv run pytest tests/test_x.py::test_name`
+- Lint: `uv run ruff check .` / format: `uv run ruff format .`
+- Type check: `uv run mypy`
+- Full check (also run by the stop hook): `uv run ruff check . && uv run mypy && uv run pytest -q`
+- Run the app: TODO (no entry point yet)
+
+## Stack
+- Python >=3.12, uv for packages and environments, pytest, ruff, mypy (strict).
+- Vector store: Chroma (add the dependency when retrieval is built). Local index goes in `data/index/` (gitignored).
+- LLM provider: not chosen yet. Config and keys come from env vars (see `.env.example`).
 
 ## Architecture
-- TODO: map the source package (ingestion, retrieval, LLM provider layer, app entry point)
-- `tests/` - TODO: describe test layout and fixtures
+- `src/yugioh_rag/config.py` - the only module that reads env vars and settings
+- `src/yugioh_rag/ingestion/` - load and chunk the rulebook and card rulings
+- `src/yugioh_rag/retrieval/` - embed, index (Chroma), and search chunks
+- `src/yugioh_rag/llm/` - provider interface; one module per vendor SDK
+- `tests/` - pytest suite; no network calls (mock at the provider boundary)
 - `docs/specs/` - feature specs written with /spec
 - `docs/notes/CURRENT.md` - running notes for the task in progress (/handoff)
 

@@ -1,4 +1,4 @@
-"""Command-line entry point: `yugioh-rag fetch`, `ingest`, `index`, and `search`."""
+"""Command-line entry point: `yugioh-rag fetch`, `ingest`, `index`, `search`, `ask`, `chat`."""
 
 import argparse
 import io
@@ -6,6 +6,7 @@ import logging
 import sys
 from pathlib import Path
 
+from yugioh_rag.answer import Answer, Answerer, source_label
 from yugioh_rag.config import Settings, load_settings
 from yugioh_rag.ingestion.fetch import (
     FetchError,
@@ -17,6 +18,7 @@ from yugioh_rag.ingestion.fetch import (
 )
 from yugioh_rag.ingestion.models import SOURCES, Source
 from yugioh_rag.ingestion.pipeline import NoSourcesError, run_ingest
+from yugioh_rag.llm import LLMAuthError, LLMConfigError, LLMError, LLMProvider, make_provider
 from yugioh_rag.retrieval.embed import EmbedderError, FastEmbedder
 from yugioh_rag.retrieval.index import IndexNotFoundError, build_index, load_chunks
 from yugioh_rag.retrieval.search import Hit, IndexMismatchError, Retriever
@@ -40,7 +42,8 @@ def _positive_int(value: str) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="yugioh-rag", description="Yu-Gi-Oh rules assistant: data ingestion and search tools."
+        prog="yugioh-rag",
+        description="Yu-Gi-Oh rules assistant: data ingestion, search, and answers with citations.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -85,7 +88,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Only search this source (repeatable; default all).",
     )
     search.add_argument("--full", action="store_true", help="Print the whole text of each hit.")
+
+    ask = sub.add_parser("ask", help="Answer one question with cited sources (uses the LLM).")
+    ask.add_argument("question", metavar="QUESTION", help="The rules question to answer.")
+    _add_retrieval_options(ask)
+    ask.add_argument(
+        "--show-context", action="store_true", help="Print the full text of each source."
+    )
+
+    chat = sub.add_parser("chat", help="Ask questions in a loop; each one is standalone.")
+    _add_retrieval_options(chat)
     return parser
+
+
+def _add_retrieval_options(parser: argparse.ArgumentParser) -> None:
+    """`--k` and `--source`, as in `search`."""
+    parser.add_argument("--k", type=_positive_int, default=4, help="Hits per source (default 4).")
+    parser.add_argument(
+        "--source",
+        action="append",
+        choices=SOURCES,
+        help="Only use this source (repeatable; default all).",
+    )
 
 
 def _cmd_fetch(
@@ -223,7 +247,7 @@ def _format_hit(number: int, hit: Hit, full: bool) -> list[str]:
     return lines
 
 
-def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
+def _warn_if_stale(settings: Settings) -> None:
     index_dir = settings.data_dir / "index"
     chunks_path = _chunks_path(settings)
     if index_dir.is_dir() and chunks_path.is_file():
@@ -233,6 +257,11 @@ def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
                 "Run `yugioh-rag index`.",
                 file=sys.stderr,
             )
+
+
+def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
+    index_dir = settings.data_dir / "index"
+    _warn_if_stale(settings)
     sources: list[Source] | None = args.source
     try:
         retriever = Retriever(index_dir, _embedder(settings))
@@ -246,12 +275,113 @@ def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
     if not hits:
         print("No results.")
         return 0
-    # Windows consoles and pipes often use cp1252; chunk text (e.g. PDF glyphs) may not fit.
-    if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(errors="replace")
+    _replace_unencodable_stdout()
     for number, hit in enumerate(hits, start=1):
         print("\n".join(_format_hit(number, hit, args.full)))
     return 0
+
+
+def _replace_unencodable_stdout() -> None:
+    # Windows consoles and pipes often use cp1252; chunk text (e.g. PDF glyphs) may not fit.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
+
+
+def _make_answerer(args: argparse.Namespace, settings: Settings) -> Answerer | None:
+    """Provider first (cheap; catches a missing key), then the index. None = error printed."""
+    try:
+        provider: LLMProvider = make_provider(settings)
+    except LLMConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return None
+    _warn_if_stale(settings)
+    index_dir = settings.data_dir / "index"
+    sources: list[Source] | None = args.source
+    try:
+        retriever = Retriever(index_dir, _embedder(settings))
+    except IndexNotFoundError:
+        print(f"No index at {index_dir}: run `yugioh-rag index` first.", file=sys.stderr)
+        return None
+    except (IndexMismatchError, EmbedderError) as exc:
+        print(str(exc), file=sys.stderr)
+        return None
+    return Answerer(retriever, provider, per_source=args.k, sources=sources)
+
+
+def _print_answer(answer: Answer, show_context: bool) -> None:
+    _replace_unencodable_stdout()
+    print(answer.text)
+    for number in answer.invalid_citations:
+        print(
+            f"Warning: the answer cites [{number}], which is not one of the "
+            f"{len(answer.sources)} sources.",
+            file=sys.stderr,
+        )
+    completion = answer.completion
+    if completion is None:  # no hits: the LLM was not called
+        return
+    print()
+    print("Sources:")
+    for number, hit in enumerate(answer.sources, start=1):
+        mark = "*" if number in answer.cited else " "
+        print(f" {mark} [{number}] {source_label(hit)}")
+        if hit.chunk.metadata.get("url"):
+            print(f"       {hit.chunk.metadata['url']}")
+        if show_context:
+            for line in hit.chunk.text.splitlines():
+                print(f"       {line}")
+    footer = f"model: {completion.model}"
+    if completion.input_tokens is not None and completion.output_tokens is not None:
+        footer += f" · tokens {completion.input_tokens} in / {completion.output_tokens} out"
+    print(footer)
+
+
+def _auth_message(settings: Settings) -> str:
+    return f"{settings.llm_provider} rejected LLM_API_KEY."
+
+
+def _cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
+    answerer = _make_answerer(args, settings)
+    if answerer is None:
+        return 1
+    try:
+        answer = answerer.answer(args.question)
+    except LLMAuthError:
+        print(_auth_message(settings), file=sys.stderr)
+        return 1
+    except LLMError as exc:
+        print(f"LLM request failed: {exc}", file=sys.stderr)
+        return 1
+    _print_answer(answer, args.show_context)
+    return 0
+
+
+def _cmd_chat(args: argparse.Namespace, settings: Settings) -> int:
+    answerer = _make_answerer(args, settings)
+    if answerer is None:
+        return 1
+    print('Ask a rules question (blank line to skip, "exit" or Ctrl-D/Ctrl-Z to quit).')
+    while True:
+        try:
+            question = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if not question:
+            continue
+        if question.lower() in ("exit", "quit"):
+            print()
+            return 0
+        try:
+            answer = answerer.answer(question)
+        except LLMAuthError:
+            print(_auth_message(settings), file=sys.stderr)
+            return 1
+        except LLMError as exc:  # one failed question should not end the session
+            print(f"LLM request failed: {exc}", file=sys.stderr)
+            continue
+        _print_answer(answer, show_context=False)
+        print()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -274,6 +404,12 @@ def main(argv: list[str] | None = None) -> int:
         if not args.query.strip():
             parser.error("QUERY must not be blank")
         return _cmd_search(args, settings)
+    if args.command == "ask":
+        if not args.question.strip():
+            parser.error("QUESTION must not be blank")
+        return _cmd_ask(args, settings)
+    if args.command == "chat":
+        return _cmd_chat(args, settings)
     return _cmd_ingest(args, settings)
 
 

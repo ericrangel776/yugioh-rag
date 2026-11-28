@@ -1,0 +1,125 @@
+from types import SimpleNamespace
+from typing import Any
+
+import httpx2  # openai 3.x's HTTP library; used only to build real SDK exceptions
+import openai
+import pytest
+
+from yugioh_rag.llm import LLMAuthError, LLMError, Message
+from yugioh_rag.llm.deepseek import DEFAULT_MODEL, DeepSeekProvider
+
+REQUEST = httpx2.Request("POST", "https://api.deepseek.com/chat/completions")
+MESSAGES = [Message("system", "Be brief."), Message("user", "Hi?")]
+
+
+def make_response(
+    content: str | None = "Hello [1].",
+    *,
+    usage: Any = None,
+    choices: bool = True,
+    model: str = "deepseek-chat",
+) -> SimpleNamespace:
+    choice = SimpleNamespace(message=SimpleNamespace(content=content))
+    return SimpleNamespace(choices=[choice] if choices else [], usage=usage, model=model)
+
+
+class FakeClient:
+    """Stands in for openai.OpenAI: records `chat.completions.create` calls."""
+
+    def __init__(self, response: Any = None, error: Exception | None = None) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self._response = response if response is not None else make_response()
+        self._error = error
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        if self._error is not None:
+            raise self._error
+        return self._response
+
+
+def make_provider(client: FakeClient, model: str = DEFAULT_MODEL) -> DeepSeekProvider:
+    return DeepSeekProvider("sk-test", model, client=client)  # type: ignore[arg-type]
+
+
+def test_name_and_model() -> None:
+    provider = make_provider(FakeClient(), "deepseek-reasoner")
+    assert provider.name == "deepseek"
+    assert provider.model == "deepseek-reasoner"
+
+
+def test_request_shape() -> None:
+    client = FakeClient()
+    make_provider(client).complete(MESSAGES, max_tokens=256)
+    assert client.calls == [
+        {
+            "model": "deepseek-chat",
+            "messages": [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Hi?"},
+            ],
+            "temperature": 0,
+            "max_tokens": 256,
+        }
+    ]
+
+
+def test_default_max_tokens_is_1024() -> None:
+    client = FakeClient()
+    make_provider(client).complete(MESSAGES)
+    assert client.calls[0]["max_tokens"] == 1024
+
+
+def test_completion_fields_from_response() -> None:
+    usage = SimpleNamespace(prompt_tokens=120, completion_tokens=30)
+    client = FakeClient(make_response("  Answer [2].  ", usage=usage, model="deepseek-v9"))
+    completion = make_provider(client).complete(MESSAGES)
+    assert completion.text == "Answer [2]."
+    assert completion.model == "deepseek-v9"
+    assert completion.input_tokens == 120
+    assert completion.output_tokens == 30
+
+
+def test_missing_usage_gives_none_token_counts() -> None:
+    completion = make_provider(FakeClient(make_response(usage=None))).complete(MESSAGES)
+    assert completion.input_tokens is None
+    assert completion.output_tokens is None
+
+
+@pytest.mark.parametrize(
+    "response",
+    [make_response(None), make_response("   "), make_response(choices=False)],
+    ids=["none", "blank", "no-choices"],
+)
+def test_empty_response_raises_llm_error(response: Any) -> None:
+    with pytest.raises(LLMError, match="empty response"):
+        make_provider(FakeClient(response)).complete(MESSAGES)
+
+
+@pytest.mark.parametrize(
+    ("status", "cls"),
+    [(401, openai.AuthenticationError), (403, openai.PermissionDeniedError)],
+)
+def test_rejected_key_raises_auth_error(status: int, cls: type[openai.APIStatusError]) -> None:
+    error = cls("rejected", response=httpx2.Response(status, request=REQUEST), body=None)
+    with pytest.raises(LLMAuthError) as info:
+        make_provider(FakeClient(error=error)).complete(MESSAGES)
+    assert info.value.__cause__ is error
+
+
+def test_connection_error_raises_llm_error() -> None:
+    error = openai.APIConnectionError(request=REQUEST)
+    with pytest.raises(LLMError, match="Connection error") as info:
+        make_provider(FakeClient(error=error)).complete(MESSAGES)
+    assert not isinstance(info.value, LLMAuthError)
+    assert info.value.__cause__ is error
+
+
+def test_rate_limit_raises_llm_error() -> None:
+    error = openai.RateLimitError(
+        "slow down", response=httpx2.Response(429, request=REQUEST), body=None
+    )
+    with pytest.raises(LLMError, match="slow down") as info:
+        make_provider(FakeClient(error=error)).complete(MESSAGES)
+    assert not isinstance(info.value, LLMAuthError)

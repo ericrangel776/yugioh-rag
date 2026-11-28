@@ -14,15 +14,20 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - Fetch raw data (network): `uv run yugioh-rag fetch [--limit N] [--cards FILE] [--refresh] [--skip-cards]`
 - Build chunks (offline): `uv run yugioh-rag ingest [--rulebook PATH] [--rulebook-edition N] [--out PATH]`
   -> `data/processed/chunks.jsonl`. The rulebook PDF is placed by hand at `data/raw/rulebook.pdf`.
+- Build/update the search index: `uv run yugioh-rag index [--chunks PATH] [--rebuild]`
+  (incremental by text hash; first run downloads the embedding model into `data/models/`)
+- Search: `uv run yugioh-rag search QUERY [--k N] [--source {rulebook,card_text,card_rulings}]... [--full]`
 
 ## Stack
 - Python >=3.12, uv for packages and environments, pytest, ruff, mypy (strict).
-- Vector store: Chroma (add the dependency when retrieval is built). Local index goes in `data/index/` (gitignored).
+- Retrieval: Chroma (local index in `data/index/`, gitignored), fastembed embeddings
+  (`BAAI/bge-small-en-v1.5` by default, cached in `data/models/`), rank-bm25 keyword search,
+  fused with Reciprocal Rank Fusion per source.
 - LLM provider: not chosen yet. Config and keys come from env vars (see `.env.example`).
 
 ## Architecture
 - `src/yugioh_rag/config.py` - the only module that reads env vars and settings
-- `src/yugioh_rag/cli.py` - `yugioh-rag` console script (`fetch`, `ingest`)
+- `src/yugioh_rag/cli.py` - `yugioh-rag` console script (`fetch`, `ingest`, `index`, `search`)
 - `src/yugioh_rag/ingestion/` - fetch (network, `fetch.py`) and chunk (offline) the rulebook,
   card text, and card rulings; `pipeline.py` writes `chunks.jsonl`
 - `src/yugioh_rag/retrieval/` - embed, index (Chroma), and search chunks
@@ -34,6 +39,7 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 ## Conventions
 - All LLM calls go through one provider interface. Never import a vendor SDK outside
   its provider module, so the model can be swapped.
+- Only `retrieval/embed.py` imports `fastembed`; everything else uses the `Embedder` protocol.
 
 ## Definition of done
 1. The change does what was asked, including edge cases (empty input, errors).

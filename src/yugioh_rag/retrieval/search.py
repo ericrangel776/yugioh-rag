@@ -1,0 +1,120 @@
+"""Hybrid search: BM25 keyword ranking + vector ranking, fused with Reciprocal Rank Fusion."""
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from rank_bm25 import BM25Okapi
+
+from yugioh_rag.ingestion.models import SOURCES, Chunk, Source
+from yugioh_rag.retrieval.embed import Embedder
+from yugioh_rag.retrieval.index import COLLECTION, load_indexed_chunks, open_client
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+# Small built-in list: common English function words that carry no rules meaning.
+# Kept short on purpose; words like "not", "if", "when", "can" matter in rulings.
+STOPWORDS = frozenset(
+    """a an and are as at be by for from has have i in is it its of on or that the
+    this to was were will with""".split()
+)
+
+
+def tokenize(text: str) -> list[str]:
+    """Lowercase, split into [a-z0-9]+ runs, drop stopwords."""
+    return [t for t in _TOKEN_RE.findall(text.lower()) if t not in STOPWORDS]
+
+
+def rrf(rankings: Sequence[Sequence[str]], k: int = 60) -> dict[str, float]:
+    """Reciprocal Rank Fusion: score(id) = sum over rankings of 1 / (k + rank), rank 1-based."""
+    scores: dict[str, float] = {}
+    for ranking in rankings:
+        for rank, item_id in enumerate(ranking, start=1):
+            scores[item_id] = scores.get(item_id, 0.0) + 1.0 / (k + rank)
+    return scores
+
+
+class IndexMismatchError(Exception):
+    """The index was built with a different embedding model than the one configured."""
+
+
+@dataclass(frozen=True)
+class Hit:
+    chunk: Chunk
+    score: float  # RRF score
+    vector_rank: int | None  # 1-based within its source; None if not in that list
+    bm25_rank: int | None
+
+
+class Retriever:
+    """Loads the index once; each search fuses vector and BM25 rankings per source."""
+
+    def __init__(self, index_dir: Path, embedder: Embedder, *, candidates: int = 50) -> None:
+        if candidates < 1:
+            raise ValueError("candidates must be at least 1")
+        model, chunks = load_indexed_chunks(index_dir)
+        if model != embedder.model_name:
+            raise IndexMismatchError(
+                f"index built with {model!r}, but the configured model is "
+                f"{embedder.model_name!r}; run `yugioh-rag index`"
+            )
+        self._embedder = embedder
+        self._candidates = candidates
+        self._collection = open_client(index_dir).get_collection(
+            COLLECTION, embedding_function=None
+        )
+        self._by_id = {c.id: c for c in chunks}
+        self._ids: dict[str, list[str]] = {}
+        self._bm25: dict[str, BM25Okapi] = {}
+        for source in SOURCES:
+            members = [c for c in chunks if c.source == source]
+            if not members:
+                continue
+            self._ids[source] = [c.id for c in members]
+            corpus = [tokenize(c.title + " " + c.text) for c in members]
+            if any(corpus):  # BM25Okapi divides by the average length
+                self._bm25[source] = BM25Okapi(corpus)
+
+    def _vector_ranking(self, query_vec: list[float], source: str) -> list[str]:
+        n = min(self._candidates, len(self._ids[source]))
+        embeddings: list[Sequence[float]] = [query_vec]
+        result = self._collection.query(
+            query_embeddings=embeddings, n_results=n, where={"source": source}
+        )
+        return list(result["ids"][0])
+
+    def _bm25_ranking(self, tokens: list[str], source: str) -> list[str]:
+        bm25 = self._bm25.get(source)
+        if bm25 is None or not tokens:
+            return []
+        scores = bm25.get_scores(tokens)
+        ids = self._ids[source]
+        order = sorted(range(len(ids)), key=lambda i: (-float(scores[i]), ids[i]))
+        return [ids[i] for i in order[: self._candidates] if float(scores[i]) > 0]
+
+    def search(
+        self, query: str, *, per_source: int = 4, sources: Sequence[Source] | None = None
+    ) -> list[Hit]:
+        if not query.strip():
+            raise ValueError("query must not be blank")
+        if per_source < 1:
+            raise ValueError("per_source must be at least 1")
+        wanted = [s for s in SOURCES if s in self._ids and (sources is None or s in sources)]
+        if not wanted:
+            return []
+        query_vec = self._embedder.embed_query(query)
+        tokens = tokenize(query)
+        hits: list[Hit] = []
+        for source in wanted:
+            vector = self._vector_ranking(query_vec, source)
+            keyword = self._bm25_ranking(tokens, source)
+            vector_rank = {item_id: r for r, item_id in enumerate(vector, start=1)}
+            bm25_rank = {item_id: r for r, item_id in enumerate(keyword, start=1)}
+            fused = rrf([vector, keyword])
+            top = sorted(fused, key=lambda i: (-fused[i], i))[:per_source]
+            hits.extend(
+                Hit(self._by_id[i], fused[i], vector_rank.get(i), bm25_rank.get(i)) for i in top
+            )
+        hits.sort(key=lambda h: (-h.score, h.chunk.id))
+        return hits

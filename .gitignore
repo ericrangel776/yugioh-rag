@@ -24,3 +24,6 @@ data/index/
 # Raw downloads and ingestion output
 data/raw/
 data/processed/
+
+# fastembed model cache
+data/models/

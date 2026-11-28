@@ -4,7 +4,12 @@ import pytest
 
 from yugioh_rag.config import load_settings
 
-ENV_VARS = ("YUGIOH_RAG_DATA_DIR", "YUGIOH_RAG_USER_AGENT", "YUGIOH_RAG_REQUEST_DELAY")
+ENV_VARS = (
+    "YUGIOH_RAG_DATA_DIR",
+    "YUGIOH_RAG_USER_AGENT",
+    "YUGIOH_RAG_REQUEST_DELAY",
+    "YUGIOH_RAG_EMBED_MODEL",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -18,6 +23,7 @@ def test_defaults_when_env_unset() -> None:
     assert settings.data_dir == Path("data")
     assert settings.user_agent == "yugioh-rag/0.1 (personal project)"
     assert settings.request_delay_seconds == 1.0
+    assert settings.embed_model == "BAAI/bge-small-en-v1.5"
 
 
 def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -40,3 +46,13 @@ def test_negative_delay_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("YUGIOH_RAG_REQUEST_DELAY", "-1")
     with pytest.raises(ValueError, match="YUGIOH_RAG_REQUEST_DELAY"):
         load_settings()
+
+
+def test_embed_model_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("YUGIOH_RAG_EMBED_MODEL", "  BAAI/bge-base-en-v1.5 ")
+    assert load_settings().embed_model == "BAAI/bge-base-en-v1.5"
+
+
+def test_blank_embed_model_means_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("YUGIOH_RAG_EMBED_MODEL", "   ")
+    assert load_settings().embed_model == "BAAI/bge-small-en-v1.5"

@@ -1,0 +1,116 @@
+from pathlib import Path
+
+import pytest
+
+from tests.retrieval.conftest import FakeEmbedder
+from yugioh_rag.ingestion.models import Chunk
+from yugioh_rag.retrieval.index import IndexNotFoundError, build_index
+from yugioh_rag.retrieval.search import IndexMismatchError, Retriever
+
+FIXTURE = [
+    Chunk("rb-chain", "rulebook", "Chain Links", "Each card effect activated forms a Chain Link."),
+    Chunk("rb-damage", "rulebook", "Damage Step", "Only Counter Traps and stat modifiers."),
+    Chunk("rb-quick", "rulebook", "Quick-Play Spells", "Spell Speed 2, activate from the hand."),
+    Chunk("rb-summon", "rulebook", "Tribute Summon", "Tribute monsters to Normal Summon."),
+    Chunk("rb-fusion", "rulebook", "Fusion Summon", "Send Fusion Materials to the GY."),
+    Chunk("ct-ash", "card_text", "Ash Blossom & Joyous Spring", "Negate an effect that adds."),
+    Chunk("ct-hump", "card_text", "3-Hump Lacooda", "Banish 2 and draw 3 cards."),
+    Chunk("ct-pot", "card_text", "Pot of Greed", "Draw 2 cards."),
+    Chunk("ct-raigeki", "card_text", "Raigeki", "Destroy all monsters your opponent controls."),
+    Chunk("ct-mst", "card_text", "Mystical Space Typhoon", "Target 1 Spell/Trap; destroy it."),
+    Chunk("cr-hump", "card_rulings", "3-Hump Lacooda rulings", "The draw 3 cards is not a cost."),
+    Chunk("cr-ash", "card_rulings", "Ash Blossom rulings", "Ash can chain to searching effects."),
+]
+
+
+@pytest.fixture
+def index_dir(tmp_path: Path, embedder: FakeEmbedder) -> Path:
+    build_index(FIXTURE, embedder, tmp_path / "index")
+    return tmp_path / "index"
+
+
+@pytest.fixture
+def retriever(index_dir: Path, embedder: FakeEmbedder) -> Retriever:
+    return Retriever(index_dir, embedder)
+
+
+def test_per_source_quota(retriever: Retriever) -> None:
+    hits = retriever.search("draw cards chain damage", per_source=2)
+    by_source = [h.chunk.source for h in hits]
+    assert by_source.count("rulebook") == 2
+    assert by_source.count("card_text") == 2
+    assert by_source.count("card_rulings") == 2
+
+
+def test_source_with_fewer_chunks_returns_what_exists(retriever: Retriever) -> None:
+    hits = retriever.search("Lacooda", per_source=10, sources=["card_rulings"])
+    assert {h.chunk.id for h in hits} == {"cr-hump", "cr-ash"}
+
+
+def test_sources_filter(retriever: Retriever) -> None:
+    hits = retriever.search("Ash Blossom", sources=["card_text", "card_rulings"])
+    assert hits
+    assert {h.chunk.source for h in hits} <= {"card_text", "card_rulings"}
+
+
+def test_empty_sources_filter_returns_nothing(retriever: Retriever) -> None:
+    assert retriever.search("anything", sources=[]) == []
+
+
+def test_source_with_no_chunks_contributes_nothing(tmp_path: Path, embedder: FakeEmbedder) -> None:
+    build_index(FIXTURE[:5], embedder, tmp_path)
+    hits = Retriever(tmp_path, embedder).search("chain")
+    assert {h.chunk.source for h in hits} == {"rulebook"}
+
+
+def test_results_sorted_by_score_with_deterministic_ties(retriever: Retriever) -> None:
+    hits = retriever.search("draw 3 cards", per_source=4)
+    keys = [(-h.score, h.chunk.id) for h in hits]
+    assert keys == sorted(keys)
+    assert [h.chunk.id for h in hits] == [h.chunk.id for h in retriever.search("draw 3 cards")]
+
+
+def test_hit_score_is_rrf_of_its_ranks(retriever: Retriever) -> None:
+    for hit in retriever.search("Damage Step Counter Traps"):
+        expected = sum(1 / (60 + r) for r in (hit.vector_rank, hit.bm25_rank) if r is not None)
+        assert hit.score == pytest.approx(expected)
+
+
+def test_keyword_query_finds_exact_chunk_via_bm25(retriever: Retriever) -> None:
+    hits = retriever.search("Raigeki", sources=["card_text"])
+    assert hits[0].chunk.id == "ct-raigeki"
+    assert hits[0].bm25_rank == 1
+    # Only one card_text chunk contains the word, so BM25 ranks nothing else.
+    assert all(h.bm25_rank is None for h in hits[1:])
+
+
+def test_stopword_only_query_uses_vectors_alone(retriever: Retriever) -> None:
+    hits = retriever.search("the of and", per_source=1)
+    assert len(hits) == 3
+    assert all(h.bm25_rank is None and h.vector_rank == 1 for h in hits)
+
+
+def test_punctuation_query(retriever: Retriever) -> None:
+    hits = retriever.search('"Ash Blossom & Joyous Spring"', sources=["card_text"])
+    assert hits[0].chunk.id == "ct-ash"
+
+
+def test_model_mismatch_raises(index_dir: Path) -> None:
+    with pytest.raises(IndexMismatchError, match="run `yugioh-rag index`"):
+        Retriever(index_dir, FakeEmbedder("other-model"))
+
+
+def test_missing_index_raises(tmp_path: Path, embedder: FakeEmbedder) -> None:
+    with pytest.raises(IndexNotFoundError):
+        Retriever(tmp_path / "nope", embedder)
+
+
+@pytest.mark.parametrize("query", ["", "   "])
+def test_blank_query_raises(retriever: Retriever, query: str) -> None:
+    with pytest.raises(ValueError, match="blank"):
+        retriever.search(query)
+
+
+def test_per_source_below_one_raises(retriever: Retriever) -> None:
+    with pytest.raises(ValueError, match="per_source"):
+        retriever.search("chain", per_source=0)

@@ -1,0 +1,106 @@
+"""Answer a question: retrieve chunks, send them to the LLM as numbered sources, parse citations."""
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Protocol
+
+from yugioh_rag.ingestion.models import Source
+from yugioh_rag.llm import Completion, LLMProvider, Message
+from yugioh_rag.retrieval.search import Hit
+
+SYSTEM_PROMPT = (
+    "You are a Yu-Gi-Oh! rules assistant. Answer the question using only the numbered sources "
+    "provided. Cite each claim with its source number in square brackets, e.g. [2] or [1][3]. "
+    "If the sources do not contain the answer, say that the rules and rulings found do not "
+    "cover it; do not answer from memory. Card text says what a card does, rulings explain how "
+    "it resolves, and the rulebook covers general mechanics. Give the direct answer first, then "
+    "a short explanation."
+)
+NO_CONTEXT_ANSWER = (
+    "No relevant rules, card text, or rulings were found in the index for this question."
+)
+
+# [2], [1, 3], [1; 3]. Adjacent brackets like [1][3] match twice.
+_CITATION_RE = re.compile(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]")
+
+
+class Searcher(Protocol):
+    """What Answerer needs from retrieval; `Retriever` satisfies it."""
+
+    def search(
+        self, query: str, *, per_source: int = 4, sources: Sequence[Source] | None = None
+    ) -> list[Hit]: ...
+
+
+@dataclass(frozen=True)
+class Answer:
+    question: str
+    text: str
+    sources: list[Hit]  # source [n] is sources[n-1]
+    cited: list[int]  # valid citation numbers, sorted, unique
+    invalid_citations: list[int]  # cited numbers outside 1..len(sources), sorted, unique
+    completion: Completion | None  # None when the LLM was not called (no hits)
+
+
+def source_label(hit: Hit) -> str:
+    """`[rulebook] Title (page 12, printed 10)`; the page part only when known."""
+    chunk = hit.chunk
+    pages = []
+    if chunk.metadata.get("page"):
+        pages.append(f"page {chunk.metadata['page']}")
+    if chunk.metadata.get("printed_page"):
+        pages.append(f"printed {chunk.metadata['printed_page']}")
+    where = f" ({', '.join(pages)})" if pages else ""
+    return f"[{chunk.source}] {chunk.title}{where}"
+
+
+def format_context(hits: Sequence[Hit]) -> str:
+    return "\n\n".join(
+        f"[{n}] {source_label(hit)}\n{hit.chunk.text}" for n, hit in enumerate(hits, start=1)
+    )
+
+
+def build_messages(question: str, hits: Sequence[Hit]) -> list[Message]:
+    return [
+        Message("system", SYSTEM_PROMPT),
+        Message("user", f"Sources:\n\n{format_context(hits)}\n\nQuestion: {question}"),
+    ]
+
+
+def parse_citations(text: str, n_sources: int) -> tuple[list[int], list[int]]:
+    """Return (valid, invalid) cited source numbers, each sorted and unique."""
+    numbers = {
+        int(part) for group in _CITATION_RE.findall(text) for part in re.split(r"[,;]", group)
+    }
+    valid = sorted(n for n in numbers if 1 <= n <= n_sources)
+    invalid = sorted(n for n in numbers if not 1 <= n <= n_sources)
+    return valid, invalid
+
+
+class Answerer:
+    def __init__(
+        self,
+        searcher: Searcher,
+        provider: LLMProvider,
+        *,
+        per_source: int = 4,
+        sources: Sequence[Source] | None = None,
+    ) -> None:
+        if per_source < 1:
+            raise ValueError("per_source must be at least 1")
+        self._searcher = searcher
+        self._provider = provider
+        self._per_source = per_source
+        self._sources = sources
+
+    def answer(self, question: str) -> Answer:
+        """Retrieve, then ask the LLM. LLMError propagates to the caller."""
+        if not question.strip():
+            raise ValueError("question must not be blank")
+        hits = self._searcher.search(question, per_source=self._per_source, sources=self._sources)
+        if not hits:
+            return Answer(question, NO_CONTEXT_ANSWER, [], [], [], None)
+        completion = self._provider.complete(build_messages(question, hits))
+        cited, invalid = parse_citations(completion.text, len(hits))
+        return Answer(question, completion.text, hits, cited, invalid, completion)

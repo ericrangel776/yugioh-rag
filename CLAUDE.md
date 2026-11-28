@@ -17,17 +17,23 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - Build/update the search index: `uv run yugioh-rag index [--chunks PATH] [--rebuild]`
   (incremental by text hash; first run downloads the embedding model into `data/models/`)
 - Search: `uv run yugioh-rag search QUERY [--k N] [--source {rulebook,card_text,card_rulings}]... [--full]`
+- Answer one question with citations (needs `LLM_API_KEY`):
+  `uv run yugioh-rag ask QUESTION [--k N] [--source S]... [--show-context]`
+- Question loop (index loaded once, no history): `uv run yugioh-rag chat [--k N] [--source S]...`
 
 ## Stack
 - Python >=3.12, uv for packages and environments, pytest, ruff, mypy (strict).
 - Retrieval: Chroma (local index in `data/index/`, gitignored), fastembed embeddings
   (`BAAI/bge-small-en-v1.5` by default, cached in `data/models/`), rank-bm25 keyword search,
   fused with Reciprocal Rank Fusion per source.
-- LLM provider: not chosen yet. Config and keys come from env vars (see `.env.example`).
+- LLM provider: DeepSeek via the `openai` SDK, behind `llm.LLMProvider`. Config and keys come
+  from env vars or `./.env` (see `.env.example`).
 
 ## Architecture
-- `src/yugioh_rag/config.py` - the only module that reads env vars and settings
-- `src/yugioh_rag/cli.py` - `yugioh-rag` console script (`fetch`, `ingest`, `index`, `search`)
+- `src/yugioh_rag/config.py` - the only module that reads env vars, `.env`, and settings
+- `src/yugioh_rag/cli.py` - `yugioh-rag` console script (`fetch`, `ingest`, `index`, `search`,
+  `ask`, `chat`)
+- `src/yugioh_rag/answer.py` - retrieve, prompt the LLM with numbered sources, parse citations
 - `src/yugioh_rag/ingestion/` - fetch (network, `fetch.py`) and chunk (offline) the rulebook,
   card text, and card rulings; `pipeline.py` writes `chunks.jsonl`
 - `src/yugioh_rag/retrieval/` - embed, index (Chroma), and search chunks
@@ -40,6 +46,7 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - All LLM calls go through one provider interface. Never import a vendor SDK outside
   its provider module, so the model can be swapped.
 - Only `retrieval/embed.py` imports `fastembed`; everything else uses the `Embedder` protocol.
+- Only `llm/deepseek.py` imports `openai` (a test enforces this).
 
 ## Definition of done
 1. The change does what was asked, including edge cases (empty input, errors).

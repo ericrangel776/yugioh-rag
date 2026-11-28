@@ -4,9 +4,12 @@ version = "0.1.0"
 description = "Answers Yu-Gi-Oh rulebook and card-ruling questions with retrieval-augmented generation."
 requires-python = ">=3.12"
 dependencies = [
+    "chromadb>=1.5.9",
+    "fastembed>=0.9.1",
     "httpx>=0.28.1",
     "mwparserfromhell>=0.7.2",
     "pypdf>=7.0.1",
+    "rank-bm25>=0.2.2",
 ]
 
 [project.scripts]
@@ -40,3 +43,8 @@ testpaths = ["tests"]
 [tool.mypy]
 strict = true
 files = ["src"]
+
+# rank-bm25 ships no type hints (fastembed and chromadb are typed).
+[[tool.mypy.overrides]]
+module = ["rank_bm25"]
+ignore_missing_imports = true

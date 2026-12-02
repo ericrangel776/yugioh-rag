@@ -178,6 +178,7 @@ class RetrievalResult:
     found: list[GoldLabel]  # expected labels matched by at least one hit
     missing: list[GoldLabel]
     first_relevant_rank: int | None  # 1-based in the returned list
+    distances: list[float | None] = field(default_factory=list)  # parallel to `hits`
 
     @property
     def off_topic(self) -> bool:
@@ -209,7 +210,8 @@ def score_retrieval(question: EvalQuestion, hits: Sequence[Hit]) -> RetrievalRes
     for label in question.expected:
         hit_it = (label.source, normalize_title(label.title)) in matched
         (found if hit_it else missing).append(label)
-    return RetrievalResult(question.id, scored, found, missing, first)
+    distances = [hit.distance for hit in hits]
+    return RetrievalResult(question.id, scored, found, missing, first, distances)
 
 
 # --- answer checks ---
@@ -519,6 +521,12 @@ def format_report(report: EvalReport, *, verbose: bool = False) -> str:
     return "\n".join(lines)
 
 
+def _rounded(distances: Sequence[float | None], i: int) -> float | None:
+    """Distance of hit i to 4 places; None when unknown (fakes, or no distances recorded)."""
+    d = distances[i] if i < len(distances) else None
+    return None if d is None else round(d, 4)
+
+
 def report_to_json(report: EvalReport, meta: Mapping[str, object]) -> dict[str, object]:
     """JSON-ready dict: run metadata, metrics, and one merged entry per scored question."""
     answers = {a.question_id: a for a in report.answers}
@@ -531,7 +539,10 @@ def report_to_json(report: EvalReport, meta: Mapping[str, object]) -> dict[str, 
             "first_relevant_rank": r.first_relevant_rank,
             "found": [asdict(lb) for lb in r.found],
             "missing": [asdict(lb) for lb in r.missing],
-            "hits": [{"source": s, "title": t, "relevant": rel} for s, t, rel in r.hits],
+            "hits": [
+                {"source": s, "title": t, "relevant": rel, "distance": _rounded(r.distances, i)}
+                for i, (s, t, rel) in enumerate(r.hits)
+            ],
         }
         if r.question_id in answers:
             check = asdict(answers[r.question_id])

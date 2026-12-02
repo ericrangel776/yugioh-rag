@@ -8,11 +8,12 @@ import logging
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from yugioh_rag.answer import Answer, Answerer, source_label
-from yugioh_rag.config import Settings, load_settings
+from yugioh_rag.config import Settings, load_settings, parse_max_distance
 from yugioh_rag.evaluation import (
     format_report,
     load_questions,
@@ -33,7 +34,7 @@ from yugioh_rag.ingestion.pipeline import NoSourcesError, run_ingest
 from yugioh_rag.llm import LLMAuthError, LLMConfigError, LLMError, LLMProvider, make_provider
 from yugioh_rag.retrieval.embed import EmbedderError, FastEmbedder
 from yugioh_rag.retrieval.index import IndexNotFoundError, build_index, load_chunks
-from yugioh_rag.retrieval.search import Hit, IndexMismatchError, Retriever
+from yugioh_rag.retrieval.search import Hit, IndexMismatchError, IndexReadError, Retriever
 
 SNIPPET_CHARS = 240
 DEFAULT_QUESTIONS = Path("eval/questions.jsonl")
@@ -104,6 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Only search this source (repeatable; default all).",
     )
     search.add_argument("--full", action="store_true", help="Print the whole text of each hit.")
+    _add_max_distance_option(search)
 
     ask = sub.add_parser("ask", help="Answer one question with cited sources (uses the LLM).")
     ask.add_argument("question", metavar="QUESTION", help="The rules question to answer.")
@@ -143,6 +145,19 @@ def _add_retrieval_options(parser: argparse.ArgumentParser) -> None:
         action="append",
         choices=SOURCES,
         help="Only use this source (repeatable; default all).",
+    )
+    _add_max_distance_option(parser)
+
+
+def _add_max_distance_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--max-distance",
+        type=str,
+        default=None,
+        help=(
+            "Drop hits with cosine distance above this "
+            "(default 0.30 or YUGIOH_RAG_MAX_DISTANCE; 'off' disables)."
+        ),
     )
 
 
@@ -265,9 +280,10 @@ def _format_hit(number: int, hit: Hit, full: bool) -> list[str]:
     where = f" ({', '.join(pages)})" if pages else ""
     vec = f"#{hit.vector_rank}" if hit.vector_rank is not None else "-"
     bm25 = f"#{hit.bm25_rank}" if hit.bm25_rank is not None else "-"
+    dist = f"{hit.distance:.3f}" if hit.distance is not None else "-"
     lines = [
         f"{number}. [{chunk.source}] {chunk.title}{where}  "
-        f"rrf {hit.score:.4f}  vec {vec}  bm25 {bm25}"
+        f"rrf {hit.score:.4f}  vec {vec}  bm25 {bm25}  dist {dist}"
     ]
     if full:
         lines.extend(f"   {line}" for line in chunk.text.splitlines())
@@ -298,7 +314,7 @@ def _load_retriever(settings: Settings) -> Retriever | None:
     _warn_if_stale(settings)
     index_dir = settings.data_dir / "index"
     try:
-        return Retriever(index_dir, _embedder(settings))
+        return Retriever(index_dir, _embedder(settings), max_distance=settings.max_distance)
     except IndexNotFoundError:
         print(f"No index at {index_dir}: run `yugioh-rag index` first.", file=sys.stderr)
         return None
@@ -320,7 +336,7 @@ def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
         return 1
     try:
         hits = retriever.search(args.query, per_source=args.k, sources=sources)
-    except EmbedderError as exc:
+    except (EmbedderError, IndexReadError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     if not hits:
@@ -393,6 +409,9 @@ def _cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
     except LLMAuthError:
         print(_auth_message(settings), file=sys.stderr)
         return 1
+    except IndexReadError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     except LLMError as exc:
         print(f"LLM request failed: {exc}", file=sys.stderr)
         return 1
@@ -420,6 +439,9 @@ def _cmd_chat(args: argparse.Namespace, settings: Settings) -> int:
             answer = answerer.answer(question)
         except LLMAuthError:
             print(_auth_message(settings), file=sys.stderr)
+            return 1
+        except IndexReadError as exc:  # the index changed under the session; retrying won't help
+            print(str(exc), file=sys.stderr)
             return 1
         except LLMError as exc:  # one failed question should not end the session
             print(f"LLM request failed: {exc}", file=sys.stderr)
@@ -486,7 +508,7 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
     except LLMAuthError:
         print(_auth_message(settings), file=sys.stderr)
         return 1
-    except EmbedderError as exc:
+    except (EmbedderError, IndexReadError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     print(format_report(report, verbose=args.verbose))
@@ -497,6 +519,7 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
             "per_source": args.k,
             "sources": report.sources,
             "embed_model": settings.embed_model,
+            "max_distance": settings.max_distance,
             "llm_provider": settings.llm_provider,
             "llm_model_requested": provider.model if provider else settings.llm_model or None,
             "llm_models_reported": sorted({a.model for a in report.answers if a.model}),
@@ -552,6 +575,16 @@ def main(argv: list[str] | None = None) -> int:
         settings = load_settings()
     except ValueError as exc:
         parser.error(str(exc))
+    flag: str | None = getattr(args, "max_distance", None)
+    if flag is not None:  # the flag wins over the setting
+        try:
+            if not flag.strip():  # blank means "default" for the env var, not for the flag
+                raise ValueError(f"--max-distance must be a number > 0 or 'off', got {flag!r}")
+            max_distance = parse_max_distance("--max-distance", flag)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        settings = replace(settings, max_distance=max_distance)
     if args.command == "fetch":
         return _cmd_fetch(args, settings, parser)
     if args.command == "index":

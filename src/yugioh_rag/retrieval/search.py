@@ -1,5 +1,6 @@
 """Hybrid search: BM25 keyword ranking + vector ranking, fused with Reciprocal Rank Fusion."""
 
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -26,6 +27,15 @@ def tokenize(text: str) -> list[str]:
     return [t for t in _TOKEN_RE.findall(text.lower()) if t not in STOPWORDS]
 
 
+def cosine_distance(a: Sequence[float], b: Sequence[float]) -> float:
+    """1 - cosine similarity; 1.0 when either vector is all zeros."""
+    dot = math.fsum(x * y for x, y in zip(a, b, strict=True))
+    norm = math.sqrt(math.fsum(x * x for x in a)) * math.sqrt(math.fsum(y * y for y in b))
+    if norm == 0:
+        return 1.0
+    return 1.0 - dot / norm
+
+
 def rrf(rankings: Sequence[Sequence[str]], k: int = 60) -> dict[str, float]:
     """Reciprocal Rank Fusion: score(id) = sum over rankings of 1 / (k + rank), rank 1-based."""
     scores: dict[str, float] = {}
@@ -39,20 +49,34 @@ class IndexMismatchError(Exception):
     """The index was built with a different embedding model than the one configured."""
 
 
+class IndexReadError(Exception):
+    """The index returned incomplete data, e.g. it changed after the Retriever loaded it."""
+
+
 @dataclass(frozen=True)
 class Hit:
     chunk: Chunk
     score: float  # RRF score
     vector_rank: int | None  # 1-based within its source; None if not in that list
     bm25_rank: int | None
+    distance: float | None = None  # cosine distance to the query (1 - cos); None only for fakes
 
 
 class Retriever:
     """Loads the index once; each search fuses vector and BM25 rankings per source."""
 
-    def __init__(self, index_dir: Path, embedder: Embedder, *, candidates: int = 50) -> None:
+    def __init__(
+        self,
+        index_dir: Path,
+        embedder: Embedder,
+        *,
+        candidates: int = 50,
+        max_distance: float | None = None,
+    ) -> None:
         if candidates < 1:
             raise ValueError("candidates must be at least 1")
+        if max_distance is not None and not max_distance > 0:  # also rejects NaN
+            raise ValueError("max_distance must be > 0 or None")
         model, chunks = load_indexed_chunks(index_dir)
         if model != embedder.model_name:
             raise IndexMismatchError(
@@ -61,6 +85,7 @@ class Retriever:
             )
         self._embedder = embedder
         self._candidates = candidates
+        self._max_distance = max_distance
         self._collection = open_client(index_dir).get_collection(
             COLLECTION, embedding_function=None
         )
@@ -82,13 +107,43 @@ class Retriever:
         """Every indexed chunk, in load order."""
         return self._chunks
 
-    def _vector_ranking(self, query_vec: list[float], source: str) -> list[str]:
+    @property
+    def max_distance(self) -> float | None:
+        """Hits farther than this cosine distance are dropped; None = no cutoff."""
+        return self._max_distance
+
+    def _vector_ranking(
+        self, query_vec: list[float], source: str
+    ) -> tuple[list[str], dict[str, float]]:
+        """Nearest ids for the query in one source, and their cosine distances."""
         n = min(self._candidates, len(self._ids[source]))
         embeddings: list[Sequence[float]] = [query_vec]
         result = self._collection.query(
-            query_embeddings=embeddings, n_results=n, where={"source": source}
+            query_embeddings=embeddings,
+            n_results=n,
+            where={"source": source},
+            include=["distances"],
         )
-        return list(result["ids"][0])
+        ids = list(result["ids"][0])
+        distances = result["distances"]
+        if distances is None:
+            raise IndexReadError("the index returned no distances")
+        return ids, {i: float(d) for i, d in zip(ids, distances[0], strict=True)}
+
+    def _distances_from_embeddings(
+        self, query_vec: list[float], ids: Sequence[str]
+    ) -> dict[str, float]:
+        """Cosine distances for ids outside the vector ranking, from their stored embeddings."""
+        if not ids:
+            return {}
+        result = self._collection.get(ids=list(ids), include=["embeddings"])
+        embeddings = result["embeddings"]
+        if embeddings is None:
+            raise IndexReadError("the index returned no embeddings")
+        return {
+            str(i): cosine_distance(query_vec, [float(x) for x in emb])
+            for i, emb in zip(result["ids"], embeddings, strict=True)
+        }
 
     def _bm25_ranking(self, tokens: list[str], source: str) -> list[str]:
         bm25 = self._bm25.get(source)
@@ -113,14 +168,27 @@ class Retriever:
         tokens = tokenize(query)
         hits: list[Hit] = []
         for source in wanted:
-            vector = self._vector_ranking(query_vec, source)
+            vector, distance = self._vector_ranking(query_vec, source)
             keyword = self._bm25_ranking(tokens, source)
             vector_rank = {item_id: r for r, item_id in enumerate(vector, start=1)}
             bm25_rank = {item_id: r for r, item_id in enumerate(keyword, start=1)}
             fused = rrf([vector, keyword])
             top = sorted(fused, key=lambda i: (-fused[i], i))[:per_source]
+            distance.update(
+                self._distances_from_embeddings(query_vec, [i for i in top if i not in distance])
+            )
+            # Deleted chunks have no distance; added ones are unknown to this Retriever.
+            changed = [i for i in top if i not in distance or i not in self._by_id]
+            if changed:
+                raise IndexReadError(
+                    f"chunks {changed} were added to or removed from the index after it was "
+                    "loaded; run `yugioh-rag index` and start again"
+                )
+            limit = self._max_distance
             hits.extend(
-                Hit(self._by_id[i], fused[i], vector_rank.get(i), bm25_rank.get(i)) for i in top
+                Hit(self._by_id[i], fused[i], vector_rank.get(i), bm25_rank.get(i), distance[i])
+                for i in top
+                if limit is None or distance[i] <= limit  # no backfill from lower ranks
             )
         hits.sort(key=lambda h: (-h.score, h.chunk.id))
         return hits

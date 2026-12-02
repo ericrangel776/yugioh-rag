@@ -15,7 +15,7 @@ from yugioh_rag.config import Settings
 from yugioh_rag.ingestion.models import Chunk, Source
 from yugioh_rag.llm import Completion, LLMAuthError, LLMConfigError, LLMError, Message
 from yugioh_rag.retrieval.index import IndexNotFoundError
-from yugioh_rag.retrieval.search import Hit
+from yugioh_rag.retrieval.search import Hit, IndexReadError
 
 TRAP = Chunk("rb-trap", "rulebook", "Trap Cards", "Set it first; activate next turn.")
 CHAIN = Chunk("rb-chain", "rulebook", "Chain Links", "Each effect forms a Chain Link.")
@@ -50,9 +50,14 @@ class EvalRetriever:
     built = 0
     error: Exception | None = None
     hits: dict[str, list[Hit]] = {}
+    max_distance: float | None = None
+    search_error: Exception | None = None
 
-    def __init__(self, index_dir: Path, embedder: Any) -> None:
+    def __init__(
+        self, index_dir: Path, embedder: Any, *, max_distance: float | None = None
+    ) -> None:
         EvalRetriever.built += 1
+        EvalRetriever.max_distance = max_distance
         if EvalRetriever.error is not None:
             raise EvalRetriever.error
 
@@ -64,6 +69,8 @@ class EvalRetriever:
         self, query: str, *, per_source: int = 4, sources: Sequence[Source] | None = None
     ) -> list[Hit]:
         EvalRetriever.calls.append({"query": query, "per_source": per_source, "sources": sources})
+        if EvalRetriever.search_error is not None:
+            raise EvalRetriever.search_error
         hits = EvalRetriever.hits.get(query, _hits(CHAIN, POT))
         return [h for h in hits if sources is None or h.chunk.source in sources]
 
@@ -77,6 +84,8 @@ def retriever(
     EvalRetriever.calls = []
     EvalRetriever.built = 0
     EvalRetriever.error = None
+    EvalRetriever.max_distance = None
+    EvalRetriever.search_error = None
     EvalRetriever.hits = {
         "Can I activate a Trap the turn I Set it?": _hits(TRAP, CHAIN, POT),
         "Can Ash negate a search?": _hits(POT, ASH),
@@ -204,6 +213,7 @@ def test_eval_out_writes_json_with_meta(
     assert meta["per_source"] == 4
     assert meta["sources"] == ["rulebook", "card_text", "card_rulings"]
     assert meta["embed_model"] == "BAAI/bge-small-en-v1.5"
+    assert meta["max_distance"] == 0.3
     assert meta["llm_provider"] == "deepseek"
     assert meta["llm_model_requested"] == "deepseek-chat"
     assert meta["llm_models_reported"] == []
@@ -348,6 +358,32 @@ def test_git_commit_returns_short_hash(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(subprocess, "run", ok)
     assert cli._git_commit() == "abc1234"
+
+
+def test_eval_max_distance_flag_reaches_retriever_and_meta(
+    tmp_path: Path, retriever: type[EvalRetriever]
+) -> None:
+    out = tmp_path / "run.json"
+    args = ["--questions", str(write_questions(tmp_path)), "--max-distance", "0.25"]
+    assert run(*args, "--out", str(out)) == 0
+    assert retriever.max_distance == 0.25
+    assert json.loads(out.read_text(encoding="utf-8"))["meta"]["max_distance"] == 0.25
+
+
+def test_eval_max_distance_off_records_null(tmp_path: Path, retriever: type[EvalRetriever]) -> None:
+    out = tmp_path / "run.json"
+    args = ["--questions", str(write_questions(tmp_path)), "--max-distance", "off"]
+    assert run(*args, "--out", str(out)) == 0
+    assert retriever.max_distance is None
+    assert json.loads(out.read_text(encoding="utf-8"))["meta"]["max_distance"] is None
+
+
+def test_eval_index_read_error_exits_1(
+    tmp_path: Path, retriever: type[EvalRetriever], capsys: pytest.CaptureFixture[str]
+) -> None:
+    retriever.search_error = IndexReadError("index changed; run `yugioh-rag index`")
+    assert run("--questions", str(write_questions(tmp_path))) == 1
+    assert "index changed" in capsys.readouterr().err
 
 
 def test_eval_out_directory_exits_1_before_running(

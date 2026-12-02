@@ -12,7 +12,7 @@ from yugioh_rag import cli
 from yugioh_rag.ingestion.models import Chunk
 from yugioh_rag.retrieval.embed import EmbedderError
 from yugioh_rag.retrieval.index import IndexNotFoundError
-from yugioh_rag.retrieval.search import Hit, IndexMismatchError
+from yugioh_rag.retrieval.search import Hit, IndexMismatchError, IndexReadError
 
 RULEBOOK = Chunk(
     "rb-1",
@@ -31,6 +31,7 @@ HITS = [Hit(RULEBOOK, 0.0325, 2, 1), Hit(CARD, 0.0164, 1, None)]
 def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("YUGIOH_RAG_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.delenv("YUGIOH_RAG_EMBED_MODEL", raising=False)
+    monkeypatch.setenv("YUGIOH_RAG_MAX_DISTANCE", "0.3")  # independent of a local .env
     return tmp_path / "data"
 
 
@@ -51,16 +52,23 @@ class FakeRetriever:
     calls: list[dict[str, Any]] = []
     hits: list[Hit] = HITS
     error: Exception | None = None
+    search_error: Exception | None = None
+    max_distances: list[float | None] = []
 
-    def __init__(self, index_dir: Path, embedder: FakeEmbedder) -> None:
+    def __init__(
+        self, index_dir: Path, embedder: FakeEmbedder, *, max_distance: float | None = None
+    ) -> None:
         if FakeRetriever.error is not None:
             raise FakeRetriever.error
+        FakeRetriever.max_distances.append(max_distance)
         self.index_dir = index_dir
 
     def search(
         self, query: str, *, per_source: int = 4, sources: Sequence[str] | None = None
     ) -> list[Hit]:
         FakeRetriever.calls.append({"query": query, "per_source": per_source, "sources": sources})
+        if FakeRetriever.search_error is not None:
+            raise FakeRetriever.search_error
         return FakeRetriever.hits
 
 
@@ -71,6 +79,8 @@ def fake_retriever(
     FakeRetriever.calls = []
     FakeRetriever.hits = HITS
     FakeRetriever.error = None
+    FakeRetriever.max_distances = []
+    FakeRetriever.search_error = None
     monkeypatch.setattr(cli, "Retriever", FakeRetriever)
     return FakeRetriever
 
@@ -183,13 +193,13 @@ def test_search_output_format(
     assert cli.main(["search", "chain links"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == (
-        "1. [rulebook] Chain Links (page 34, printed 66)  rrf 0.0325  vec #2  bm25 #1"
+        "1. [rulebook] Chain Links (page 34, printed 66)  rrf 0.0325  vec #2  bm25 #1  dist -"
     )
     snippet = lines[1]
     assert snippet.startswith("   Each effect forms a Chain Link.")
     assert snippet.endswith("…")
     assert len(snippet) <= 3 + 240 + 1
-    assert lines[2] == "2. [card_text] Pot of Greed  rrf 0.0164  vec #1  bm25 -"
+    assert lines[2] == "2. [card_text] Pot of Greed  rrf 0.0164  vec #1  bm25 -  dist -"
     assert lines[3] == "   Draw 2 cards."
     assert lines[4] == "   https://example.test/pot"
     assert fake_retriever.calls == [{"query": "chain links", "per_source": 4, "sources": None}]
@@ -313,7 +323,88 @@ def test_index_then_search_end_to_end(
     write_chunks(data_dir, [RULEBOOK, CARD])
     assert cli.main(["index"]) == 0
     capsys.readouterr()
-    assert cli.main(["search", "Pot of Greed", "--source", "card_text"]) == 0
+    # Fake bag-of-words vectors are not calibrated to the real 0.30 cutoff
+    # ("Pot of Greed" shares no words with "Draw 2 cards."), so disable it here.
+    argv = ["search", "Pot of Greed", "--source", "card_text", "--max-distance", "off"]
+    assert cli.main(argv) == 0
     captured = capsys.readouterr()
     assert captured.out.startswith("1. [card_text] Pot of Greed")
     assert "stale" not in captured.err
+
+
+# --- max distance ---
+
+
+def test_search_prints_distance(
+    data_dir: Path, fake_retriever: type[FakeRetriever], capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_retriever.hits = [Hit(CARD, 0.0164, 1, None, 0.1234)]
+    assert cli.main(["search", "pot"]) == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first.endswith("bm25 -  dist 0.123")
+
+
+def test_search_max_distance_defaults_to_setting(
+    data_dir: Path, fake_retriever: type[FakeRetriever], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("YUGIOH_RAG_MAX_DISTANCE", "0.42")
+    assert cli.main(["search", "q"]) == 0
+    assert fake_retriever.max_distances == [0.42]
+
+
+def test_search_max_distance_flag_wins_over_setting(
+    data_dir: Path, fake_retriever: type[FakeRetriever], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("YUGIOH_RAG_MAX_DISTANCE", "0.42")
+    assert cli.main(["search", "q", "--max-distance", "0.2"]) == 0
+    assert fake_retriever.max_distances == [0.2]
+
+
+@pytest.mark.parametrize("value", ["off", "OFF"])
+def test_search_max_distance_off_disables(
+    data_dir: Path, fake_retriever: type[FakeRetriever], value: str
+) -> None:
+    assert cli.main(["search", "q", "--max-distance", value]) == 0
+    assert fake_retriever.max_distances == [None]
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "", "  "])
+def test_search_bad_max_distance_exits_1_before_loading_index(
+    data_dir: Path,
+    fake_retriever: type[FakeRetriever],
+    capsys: pytest.CaptureFixture[str],
+    value: str,
+) -> None:
+    assert cli.main(["search", "q", f"--max-distance={value}"]) == 1
+    err = capsys.readouterr().err
+    assert f"--max-distance must be a number > 0 or 'off', got '{value}'" in err
+    assert fake_retriever.max_distances == []
+
+
+def test_search_all_hits_cut_prints_no_results(
+    data_dir: Path, fake_retriever: type[FakeRetriever], capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_retriever.hits = []  # what the real Retriever returns when every hit is over the cutoff
+    assert cli.main(["search", "pizza", "--max-distance", "0.01"]) == 0
+    assert capsys.readouterr().out.strip() == "No results."
+
+
+def test_invalid_max_distance_env_var_is_rejected(
+    data_dir: Path,
+    fake_retriever: type[FakeRetriever],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("YUGIOH_RAG_MAX_DISTANCE", "abc")
+    with pytest.raises(SystemExit):
+        cli.main(["search", "q"])
+    assert "YUGIOH_RAG_MAX_DISTANCE must be a number > 0 or 'off'" in capsys.readouterr().err
+    assert fake_retriever.max_distances == []
+
+
+def test_search_index_read_error_exits_1(
+    data_dir: Path, fake_retriever: type[FakeRetriever], capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_retriever.search_error = IndexReadError("index changed; run `yugioh-rag index`")
+    assert cli.main(["search", "q"]) == 1
+    assert "index changed" in capsys.readouterr().err

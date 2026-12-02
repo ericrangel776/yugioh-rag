@@ -4,13 +4,14 @@ from pathlib import Path
 import pytest
 
 from yugioh_rag import config
-from yugioh_rag.config import load_settings, read_env_file
+from yugioh_rag.config import load_settings, parse_max_distance, read_env_file
 
 ENV_VARS = (
     "YUGIOH_RAG_DATA_DIR",
     "YUGIOH_RAG_USER_AGENT",
     "YUGIOH_RAG_REQUEST_DELAY",
     "YUGIOH_RAG_EMBED_MODEL",
+    "YUGIOH_RAG_MAX_DISTANCE",
 )
 
 
@@ -178,3 +179,52 @@ def test_malformed_env_file_raises_from_load_settings(tmp_path: Path) -> None:
     path.write_text("oops\n", encoding="utf-8")
     with pytest.raises(ValueError, match="expected KEY=VALUE"):
         load_settings(path)
+
+
+# --- max distance cutoff ---
+
+
+def test_max_distance_default() -> None:
+    assert load_settings().max_distance == 0.30
+
+
+def test_max_distance_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("YUGIOH_RAG_MAX_DISTANCE", " 0.25 ")
+    assert load_settings().max_distance == 0.25
+
+
+def test_max_distance_from_env_file(tmp_path: Path) -> None:
+    path = tmp_path / "settings.env"
+    path.write_text("YUGIOH_RAG_MAX_DISTANCE=0.4\n", encoding="utf-8")
+    assert load_settings(path).max_distance == 0.4
+
+
+@pytest.mark.parametrize("raw", ["off", "OFF", " Off "])
+def test_max_distance_off_disables(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.setenv("YUGIOH_RAG_MAX_DISTANCE", raw)
+    assert load_settings().max_distance is None
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "abc", "nan"])
+def test_invalid_max_distance_env_raises_naming_variable(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("YUGIOH_RAG_MAX_DISTANCE", raw)
+    with pytest.raises(ValueError, match="YUGIOH_RAG_MAX_DISTANCE must be a number > 0 or 'off'"):
+        load_settings()
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "abc"])
+def test_parse_max_distance_error_uses_given_name(raw: str) -> None:
+    with pytest.raises(
+        ValueError, match=rf"--max-distance must be a number > 0 or 'off', got '{raw}'"
+    ):
+        parse_max_distance("--max-distance", raw)
+
+
+def test_parse_max_distance_blank_means_default() -> None:
+    assert parse_max_distance("X", "   ") == 0.30
+
+
+def test_parse_max_distance_above_two_is_allowed() -> None:
+    assert parse_max_distance("X", "5") == 5.0

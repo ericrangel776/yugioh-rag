@@ -139,8 +139,15 @@ def load_questions(path: Path) -> list[EvalQuestion]:
     return questions
 
 
-def validate_labels(questions: Sequence[EvalQuestion], chunks: Sequence[Chunk]) -> list[str]:
-    """One error per label whose (source, normalized title) is not in the chunks."""
+def validate_labels(
+    questions: Sequence[EvalQuestion],
+    chunks: Sequence[Chunk],
+    sources: Sequence[Source] | None = None,
+) -> list[str]:
+    """One error per label whose (source, normalized title) is not in the chunks.
+
+    Labels in sources outside `sources` (None = all) are not checked: the run ignores them.
+    """
     # source -> normalized title -> first original title (shown in suggestions)
     titles: dict[str, dict[str, str]] = {}
     for chunk in chunks:
@@ -148,6 +155,8 @@ def validate_labels(questions: Sequence[EvalQuestion], chunks: Sequence[Chunk]) 
     errors: list[str] = []
     for question in questions:
         for label in question.expected:
+            if sources is not None and label.source not in sources:
+                continue
             known = titles.get(label.source, {})
             key = normalize_title(label.title)
             if key in known:
@@ -225,7 +234,10 @@ def leading_verdict(text: str) -> Verdict | None:
     body = text.replace("’", "'").lstrip(_LEADING_JUNK)
     while match := _LEADING_PREFIX_RE.match(body):
         body = body[match.end() :].lstrip(_LEADING_JUNK)
-    words = _FIRST_WORD_RE.findall(body.lower())[:3]
+    words = _FIRST_WORD_RE.findall(body.lower())[:4]
+    # "I don't know" admits uncertainty; it is not a "no".
+    if words[:3] == ["i", "don't", "know"] or words == ["i", "do", "not", "know"]:
+        return None
     # "You cannot..." / "It does not..." state a verdict too: skip one leading subject
     # pronoun, then one auxiliary verb.
     if words and words[0] in _SUBJECTS:

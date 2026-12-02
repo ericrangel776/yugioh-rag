@@ -5,6 +5,7 @@ import argparse
 import io
 import json
 import logging
+import os
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -304,6 +305,12 @@ def _load_retriever(settings: Settings) -> Retriever | None:
     except (IndexMismatchError, EmbedderError) as exc:
         print(str(exc), file=sys.stderr)
         return None
+    except ValueError as exc:  # e.g. an indexed chunk with an unknown source
+        print(
+            f"Invalid index at {index_dir}: {exc}. Rebuild it with `yugioh-rag index --rebuild`.",
+            file=sys.stderr,
+        )
+        return None
 
 
 def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
@@ -459,14 +466,14 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
     retriever = _load_retriever(settings)
     if retriever is None:
         return 1
-    errors = validate_labels(questions, retriever.chunks)
+    sources: list[Source] | None = args.source
+    errors = validate_labels(questions, retriever.chunks, sources)
     if errors:
         print(f"Labels in {questions_path} that match no indexed chunk:", file=sys.stderr)
         for error in errors:
             print(f"  {error}", file=sys.stderr)
         return 1
 
-    sources: list[Source] | None = args.source
     answerer = (
         Answerer(retriever, provider, per_source=args.k, sources=sources)
         if provider is not None
@@ -511,9 +518,19 @@ def _unwritable_reason(out: Path) -> str | None:
     """Why `out` cannot be written, or None. Checked before the (possibly paid) eval run."""
     if out.is_dir():
         return "it is a directory"
+    if not out.parent.exists():  # created only when results are saved; check the nearest ancestor
+        ancestor = out.parent
+        while not ancestor.exists():
+            ancestor = ancestor.parent
+        if not ancestor.is_dir():
+            return f"{ancestor} is not a directory"
+        if not os.access(ancestor, os.W_OK):
+            return f"{ancestor} is not writable"
+        return None
+    if not out.parent.is_dir():
+        return f"{out.parent} is not a directory"
     existed = out.exists()
     try:
-        out.parent.mkdir(parents=True, exist_ok=True)
         with out.open("a", encoding="utf-8"):  # append mode: never truncates an old result
             pass
     except OSError as exc:

@@ -105,7 +105,7 @@ class Retriever:
 - `search` with all hits cut prints the existing `No results.`, exit 0.
 - `eval` meta gets `"max_distance": <float or null>`.
 - An invalid `YUGIOH_RAG_MAX_DISTANCE` fails in `load_settings` like the existing
-  `YUGIOH_RAG_REQUEST_DELAY` error (same handling path, exit 1).
+  `YUGIOH_RAG_REQUEST_DELAY` error (same handling path: `parser.error`, exit 2).
 
 ### `src/yugioh_rag/evaluation.py`
 - `RetrievalResult` gains `distances: list[float | None] = field(default_factory=list)`, parallel
@@ -137,7 +137,7 @@ query -> embed -> per source: vector (ids + distances), BM25 -> RRF -> top-k
 | BM25-only hit (not in vector top `candidates`) | Distance computed from its stored embedding; filtered like any other |
 | `--max-distance off` / `YUGIOH_RAG_MAX_DISTANCE=off` (any case) | Cutoff disabled; hits identical to today, with `distance` filled |
 | `--max-distance 0`, negative, or `abc` | `--max-distance must be a number > 0 or 'off', got '...'`, exit 1, index not loaded |
-| Invalid env var value | Same message with the env var name, exit 1 |
+| Invalid env var value | Same message with the env var name, exit 2 (`parser.error`, like `YUGIOH_RAG_REQUEST_DELAY`) |
 | Flag and env var both set | Flag wins |
 | `Retriever(max_distance=0)` in code | `ValueError` |
 | Value above 2 (max cosine distance) | Allowed; effectively off |
@@ -189,5 +189,5 @@ yet, branch from `feat/eval` and say so in the PR). Run the full check after eve
   - `uv run yugioh-rag search "best pizza in Chicago"` -> `No results.` (or at most 1-2 hits).
   - `uv run yugioh-rag search "Ash Blossom" --k 2` -> each line shows `dist 0.xxx`.
   - `uv run yugioh-rag ask "What is the best pizza in Chicago?"` -> `NO_CONTEXT_ANSWER`, no LLM call.
-  - `YUGIOH_RAG_MAX_DISTANCE=abc uv run yugioh-rag search x` -> exit 1 with the env var message.
+  - `YUGIOH_RAG_MAX_DISTANCE=abc uv run yugioh-rag search x` -> exit 2 with the env var message.
   - `uv run yugioh-rag search x --max-distance 0` -> exit 1 with the flag message.

@@ -51,13 +51,20 @@ class EvalRetriever:
     error: Exception | None = None
     hits: dict[str, list[Hit]] = {}
     max_distance: float | None = None
+    name_match: bool | None = None
     search_error: Exception | None = None
 
     def __init__(
-        self, index_dir: Path, embedder: Any, *, max_distance: float | None = None
+        self,
+        index_dir: Path,
+        embedder: Any,
+        *,
+        max_distance: float | None = None,
+        name_match: bool = False,
     ) -> None:
         EvalRetriever.built += 1
         EvalRetriever.max_distance = max_distance
+        EvalRetriever.name_match = name_match
         if EvalRetriever.error is not None:
             raise EvalRetriever.error
 
@@ -85,6 +92,7 @@ def retriever(
     EvalRetriever.built = 0
     EvalRetriever.error = None
     EvalRetriever.max_distance = None
+    EvalRetriever.name_match = None
     EvalRetriever.search_error = None
     EvalRetriever.hits = {
         "Can I activate a Trap the turn I Set it?": _hits(TRAP, CHAIN, POT),
@@ -463,3 +471,13 @@ def test_eval_corrupt_index_exits_1(
     retriever.error = ValueError("indexed chunk 'x' has unknown source 'faq'")
     assert run("--questions", str(write_questions(tmp_path))) == 1
     assert "unknown source 'faq'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("flag", "expected"), [([], True), (["--no-name-match"], False)])
+def test_eval_name_match_reaches_retriever_and_meta(
+    tmp_path: Path, retriever: type[EvalRetriever], flag: list[str], expected: bool
+) -> None:
+    out = tmp_path / "run.json"
+    assert run("--questions", str(write_questions(tmp_path)), *flag, "--out", str(out)) == 0
+    assert retriever.name_match is expected
+    assert json.loads(out.read_text(encoding="utf-8"))["meta"]["name_match"] is expected

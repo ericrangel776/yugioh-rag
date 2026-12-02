@@ -179,6 +179,7 @@ class RetrievalResult:
     missing: list[GoldLabel]
     first_relevant_rank: int | None  # 1-based in the returned list
     distances: list[float | None] = field(default_factory=list)  # parallel to `hits`
+    name_matches: list[bool] = field(default_factory=list)  # parallel to `hits`
 
     @property
     def off_topic(self) -> bool:
@@ -211,7 +212,8 @@ def score_retrieval(question: EvalQuestion, hits: Sequence[Hit]) -> RetrievalRes
         hit_it = (label.source, normalize_title(label.title)) in matched
         (found if hit_it else missing).append(label)
     distances = [hit.distance for hit in hits]
-    return RetrievalResult(question.id, scored, found, missing, first, distances)
+    name_matches = [hit.name_match for hit in hits]
+    return RetrievalResult(question.id, scored, found, missing, first, distances, name_matches)
 
 
 # --- answer checks ---
@@ -540,7 +542,13 @@ def report_to_json(report: EvalReport, meta: Mapping[str, object]) -> dict[str, 
             "found": [asdict(lb) for lb in r.found],
             "missing": [asdict(lb) for lb in r.missing],
             "hits": [
-                {"source": s, "title": t, "relevant": rel, "distance": _rounded(r.distances, i)}
+                {
+                    "source": s,
+                    "title": t,
+                    "relevant": rel,
+                    "distance": _rounded(r.distances, i),
+                    "name_match": i < len(r.name_matches) and r.name_matches[i],
+                }
                 for i, (s, t, rel) in enumerate(r.hits)
             ],
         }

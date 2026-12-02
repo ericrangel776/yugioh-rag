@@ -446,3 +446,23 @@ def test_chat_index_read_error_exits_1(
     assert cli.main(["chat"]) == 1
     assert "index changed" in capsys.readouterr().err
     assert len(fake_retriever.calls) == 1
+
+
+def test_ask_name_match_on_by_default(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+) -> None:
+    assert cli.main(["ask", "What does Pot of Greed do?"]) == 0
+    assert fake_retriever.name_matches == [True]
+
+
+def test_chat_no_name_match_flag(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("builtins.input", lambda prompt="": "exit")
+    assert cli.main(["chat", "--no-name-match"]) == 0
+    assert fake_retriever.name_matches == [False]

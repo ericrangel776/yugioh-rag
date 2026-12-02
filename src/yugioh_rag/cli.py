@@ -106,6 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     search.add_argument("--full", action="store_true", help="Print the whole text of each hit.")
     _add_max_distance_option(search)
+    _add_name_match_option(search)
 
     ask = sub.add_parser("ask", help="Answer one question with cited sources (uses the LLM).")
     ask.add_argument("question", metavar="QUESTION", help="The rules question to answer.")
@@ -147,6 +148,15 @@ def _add_retrieval_options(parser: argparse.ArgumentParser) -> None:
         help="Only use this source (repeatable; default all).",
     )
     _add_max_distance_option(parser)
+    _add_name_match_option(parser)
+
+
+def _add_name_match_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--no-name-match",
+        action="store_true",
+        help="Do not replace card results with the cards the question names.",
+    )
 
 
 def _add_max_distance_option(parser: argparse.ArgumentParser) -> None:
@@ -284,6 +294,7 @@ def _format_hit(number: int, hit: Hit, full: bool) -> list[str]:
     lines = [
         f"{number}. [{chunk.source}] {chunk.title}{where}  "
         f"rrf {hit.score:.4f}  vec {vec}  bm25 {bm25}  dist {dist}"
+        + ("  name" if hit.name_match else "")
     ]
     if full:
         lines.extend(f"   {line}" for line in chunk.text.splitlines())
@@ -309,12 +320,17 @@ def _warn_if_stale(settings: Settings) -> None:
             )
 
 
-def _load_retriever(settings: Settings) -> Retriever | None:
+def _load_retriever(settings: Settings, args: argparse.Namespace) -> Retriever | None:
     """Warn if the index looks stale, then load it. None = error printed."""
     _warn_if_stale(settings)
     index_dir = settings.data_dir / "index"
     try:
-        return Retriever(index_dir, _embedder(settings), max_distance=settings.max_distance)
+        return Retriever(
+            index_dir,
+            _embedder(settings),
+            max_distance=settings.max_distance,
+            name_match=not args.no_name_match,
+        )
     except IndexNotFoundError:
         print(f"No index at {index_dir}: run `yugioh-rag index` first.", file=sys.stderr)
         return None
@@ -331,7 +347,7 @@ def _load_retriever(settings: Settings) -> Retriever | None:
 
 def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
     sources: list[Source] | None = args.source
-    retriever = _load_retriever(settings)
+    retriever = _load_retriever(settings, args)
     if retriever is None:
         return 1
     try:
@@ -362,7 +378,7 @@ def _make_answerer(args: argparse.Namespace, settings: Settings) -> Answerer | N
         print(str(exc), file=sys.stderr)
         return None
     sources: list[Source] | None = args.source
-    retriever = _load_retriever(settings)
+    retriever = _load_retriever(settings, args)
     if retriever is None:
         return None
     return Answerer(retriever, provider, per_source=args.k, sources=sources)
@@ -485,7 +501,7 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
         except LLMConfigError as exc:
             print(str(exc), file=sys.stderr)
             return 1
-    retriever = _load_retriever(settings)
+    retriever = _load_retriever(settings, args)
     if retriever is None:
         return 1
     sources: list[Source] | None = args.source
@@ -520,6 +536,7 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
             "sources": report.sources,
             "embed_model": settings.embed_model,
             "max_distance": settings.max_distance,
+            "name_match": not args.no_name_match,
             "llm_provider": settings.llm_provider,
             "llm_model_requested": provider.model if provider else settings.llm_model or None,
             "llm_models_reported": sorted({a.model for a in report.answers if a.model}),

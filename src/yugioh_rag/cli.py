@@ -1,13 +1,25 @@
-"""Command-line entry point: `yugioh-rag fetch`, `ingest`, `index`, `search`, `ask`, `chat`."""
+"""Command-line entry point: `yugioh-rag fetch`, `ingest`, `index`, `search`, `ask`, `chat`,
+`eval`."""
 
 import argparse
 import io
+import json
 import logging
+import os
+import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 from yugioh_rag.answer import Answer, Answerer, source_label
 from yugioh_rag.config import Settings, load_settings
+from yugioh_rag.evaluation import (
+    format_report,
+    load_questions,
+    report_to_json,
+    run_eval,
+    validate_labels,
+)
 from yugioh_rag.ingestion.fetch import (
     FetchError,
     cardinfo_path,
@@ -24,6 +36,7 @@ from yugioh_rag.retrieval.index import IndexNotFoundError, build_index, load_chu
 from yugioh_rag.retrieval.search import Hit, IndexMismatchError, Retriever
 
 SNIPPET_CHARS = 240
+DEFAULT_QUESTIONS = Path("eval/questions.jsonl")
 
 
 def _non_negative_int(value: str) -> int:
@@ -43,7 +56,10 @@ def _positive_int(value: str) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="yugioh-rag",
-        description="Yu-Gi-Oh rules assistant: data ingestion, search, and answers with citations.",
+        description=(
+            "Yu-Gi-Oh rules assistant: data ingestion, search, answers with citations, "
+            "and evaluation."
+        ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -98,6 +114,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     chat = sub.add_parser("chat", help="Ask questions in a loop; each one is standalone.")
     _add_retrieval_options(chat)
+
+    evaluate = sub.add_parser(
+        "eval", help="Score retrieval (and optionally answers) on a labeled question set."
+    )
+    evaluate.add_argument(
+        "--questions",
+        type=Path,
+        default=DEFAULT_QUESTIONS,
+        help=f"Questions file (default {DEFAULT_QUESTIONS.as_posix()}).",
+    )
+    _add_retrieval_options(evaluate)
+    evaluate.add_argument(
+        "--answers", action="store_true", help="Also check real LLM answers (uses the LLM)."
+    )
+    evaluate.add_argument("--out", type=Path, help="Write per-question results as JSON.")
+    evaluate.add_argument(
+        "--verbose", action="store_true", help="List every question with its hits."
+    )
     return parser
 
 
@@ -259,17 +293,34 @@ def _warn_if_stale(settings: Settings) -> None:
             )
 
 
-def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
-    index_dir = settings.data_dir / "index"
+def _load_retriever(settings: Settings) -> Retriever | None:
+    """Warn if the index looks stale, then load it. None = error printed."""
     _warn_if_stale(settings)
-    sources: list[Source] | None = args.source
+    index_dir = settings.data_dir / "index"
     try:
-        retriever = Retriever(index_dir, _embedder(settings))
-        hits = retriever.search(args.query, per_source=args.k, sources=sources)
+        return Retriever(index_dir, _embedder(settings))
     except IndexNotFoundError:
         print(f"No index at {index_dir}: run `yugioh-rag index` first.", file=sys.stderr)
-        return 1
+        return None
     except (IndexMismatchError, EmbedderError) as exc:
+        print(str(exc), file=sys.stderr)
+        return None
+    except ValueError as exc:  # e.g. an indexed chunk with an unknown source
+        print(
+            f"Invalid index at {index_dir}: {exc}. Rebuild it with `yugioh-rag index --rebuild`.",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
+    sources: list[Source] | None = args.source
+    retriever = _load_retriever(settings)
+    if retriever is None:
+        return 1
+    try:
+        hits = retriever.search(args.query, per_source=args.k, sources=sources)
+    except EmbedderError as exc:
         print(str(exc), file=sys.stderr)
         return 1
     if not hits:
@@ -294,16 +345,9 @@ def _make_answerer(args: argparse.Namespace, settings: Settings) -> Answerer | N
     except LLMConfigError as exc:
         print(str(exc), file=sys.stderr)
         return None
-    _warn_if_stale(settings)
-    index_dir = settings.data_dir / "index"
     sources: list[Source] | None = args.source
-    try:
-        retriever = Retriever(index_dir, _embedder(settings))
-    except IndexNotFoundError:
-        print(f"No index at {index_dir}: run `yugioh-rag index` first.", file=sys.stderr)
-        return None
-    except (IndexMismatchError, EmbedderError) as exc:
-        print(str(exc), file=sys.stderr)
+    retriever = _load_retriever(settings)
+    if retriever is None:
         return None
     return Answerer(retriever, provider, per_source=args.k, sources=sources)
 
@@ -384,6 +428,118 @@ def _cmd_chat(args: argparse.Namespace, settings: Settings) -> int:
         print()
 
 
+def _git_commit() -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    commit = result.stdout.strip()
+    return commit if result.returncode == 0 and commit else None
+
+
+def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
+    """Cheapest failure first: questions file, --out path, LLM config, index, labels, run."""
+    questions_path: Path = args.questions
+    try:
+        questions = load_questions(questions_path)
+    except FileNotFoundError:
+        print(f"No questions file at {questions_path}.", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    out: Path | None = args.out
+    if out is not None:
+        problem = _unwritable_reason(out)
+        if problem is not None:
+            print(f"Cannot write {out}: {problem}", file=sys.stderr)
+            return 1
+    provider: LLMProvider | None = None
+    if args.answers:
+        try:
+            provider = make_provider(settings)
+        except LLMConfigError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+    retriever = _load_retriever(settings)
+    if retriever is None:
+        return 1
+    sources: list[Source] | None = args.source
+    errors = validate_labels(questions, retriever.chunks, sources)
+    if errors:
+        print(f"Labels in {questions_path} that match no indexed chunk:", file=sys.stderr)
+        for error in errors:
+            print(f"  {error}", file=sys.stderr)
+        return 1
+
+    answerer = (
+        Answerer(retriever, provider, per_source=args.k, sources=sources)
+        if provider is not None
+        else None
+    )
+    try:
+        report = run_eval(
+            questions, retriever, per_source=args.k, sources=sources, answerer=answerer
+        )
+    except LLMAuthError:
+        print(_auth_message(settings), file=sys.stderr)
+        return 1
+    except EmbedderError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(format_report(report, verbose=args.verbose))
+
+    if out is not None:
+        meta = {
+            "questions_file": questions_path.as_posix(),
+            "per_source": args.k,
+            "sources": report.sources,
+            "embed_model": settings.embed_model,
+            "llm_provider": settings.llm_provider,
+            "llm_model_requested": provider.model if provider else settings.llm_model or None,
+            "llm_models_reported": sorted({a.model for a in report.answers if a.model}),
+            "git_commit": _git_commit(),
+            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+        data = report_to_json(report, meta)
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(data, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
+        except OSError as exc:
+            print(f"Cannot write {out}: {exc.strerror or exc}", file=sys.stderr)
+            return 1
+        print(f"Saved results to {out}")
+    return 0
+
+
+def _unwritable_reason(out: Path) -> str | None:
+    """Why `out` cannot be written, or None. Checked before the (possibly paid) eval run."""
+    if out.is_dir():
+        return "it is a directory"
+    if not out.parent.exists():  # created only when results are saved; check the nearest ancestor
+        ancestor = out.parent
+        while not ancestor.exists():
+            ancestor = ancestor.parent
+        if not ancestor.is_dir():
+            return f"{ancestor} is not a directory"
+        if not os.access(ancestor, os.W_OK):
+            return f"{ancestor} is not writable"
+        return None
+    if not out.parent.is_dir():
+        return f"{out.parent} is not a directory"
+    existed = out.exists()
+    try:
+        with out.open("a", encoding="utf-8"):  # append mode: never truncates an old result
+            pass
+    except OSError as exc:
+        return exc.strerror or str(exc)
+    if not existed:
+        out.unlink(missing_ok=True)  # a failed run must not leave an empty results file
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -410,6 +566,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_ask(args, settings)
     if args.command == "chat":
         return _cmd_chat(args, settings)
+    if args.command == "eval":
+        return _cmd_eval(args, settings)
     return _cmd_ingest(args, settings)
 
 

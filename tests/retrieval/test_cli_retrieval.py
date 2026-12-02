@@ -259,6 +259,7 @@ def test_search_no_results(
         (IndexNotFoundError("no index"), "yugioh-rag index"),
         (IndexMismatchError("index built with 'a'; run `yugioh-rag index`"), "built with 'a'"),
         (EmbedderError("could not load embedding model 'm'"), "could not load"),
+        (ValueError("indexed chunk 'x' has unknown source 'faq'"), "yugioh-rag index --rebuild"),
     ],
 )
 def test_search_errors_exit_1(

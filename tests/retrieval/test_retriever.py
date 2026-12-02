@@ -114,3 +114,10 @@ def test_blank_query_raises(retriever: Retriever, query: str) -> None:
 def test_per_source_below_one_raises(retriever: Retriever) -> None:
     with pytest.raises(ValueError, match="per_source"):
         retriever.search("chain", per_source=0)
+
+
+def test_chunks_returns_every_indexed_chunk(retriever: Retriever) -> None:
+    chunks = retriever.chunks
+    assert isinstance(chunks, tuple)
+    assert sorted(c.id for c in chunks) == sorted(c.id for c in FIXTURE)
+    assert {c.id: c for c in chunks} == {c.id: c for c in FIXTURE}

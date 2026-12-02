@@ -1,0 +1,547 @@
+"""Evaluation: a hand-labeled question set, retrieval metrics, and deterministic answer checks.
+
+Named `evaluation` so it does not shadow the `eval` builtin.
+"""
+
+import difflib
+import json
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Literal, cast
+
+from yugioh_rag.answer import NO_CONTEXT_ANSWER, Answer, Answerer, Searcher
+from yugioh_rag.ingestion.models import SOURCES, Chunk, Source
+from yugioh_rag.llm import LLMAuthError, LLMError
+from yugioh_rag.retrieval.search import Hit
+
+Verdict = Literal["yes", "no"]
+Metrics = dict[str, float | int | None]
+
+_ID_RE = re.compile(r"[a-z0-9-]+")
+_WORD_RE = re.compile(r"[a-z0-9]+")
+_KEYS = frozenset({"id", "question", "expected", "verdict", "notes"})
+_LABEL_KEYS = frozenset({"source", "title"})
+# Markdown marks, ASCII and curly quotes, and whitespace that may open an answer.
+_LEADING_JUNK = "*_#>\"'`“”‘’ \t\r\n"
+_FIRST_WORD_RE = re.compile(r"[a-z0-9']+")
+_NO_WORDS = frozenset(
+    {"no", "not", "cannot", "can't", "don't", "doesn't", "isn't", "aren't", "won't"}
+)
+_SUBJECTS = frozenset({"you", "it", "they", "we", "i", "it's"})  # "it's" = subject + "is"
+_AUXILIARIES = frozenset({"do", "does", "is", "are", "will"})  # "It does not..." -> "not"
+# Openings that come before the verdict: citation markers ("[1]", "[1, 3]:") and "Answer:".
+_LEADING_PREFIX_RE = re.compile(r"\[[\d,\s]+\][\s:,.]*|answer\s*:\s*", re.IGNORECASE)
+_NOT_COVERED_RE = re.compile(
+    r"do(es)? not cover|don't cover|not covered|no relevant"
+    r"|not (found|mentioned) in the (sources|rules)",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class GoldLabel:
+    source: Source
+    title: str
+
+
+@dataclass(frozen=True)
+class EvalQuestion:
+    id: str
+    question: str
+    expected: tuple[GoldLabel, ...]
+    verdict: Verdict | None = None
+    notes: str = ""
+
+    @property
+    def off_topic(self) -> bool:
+        """No expected labels: the right answer is "not covered"."""
+        return not self.expected
+
+
+def normalize_title(title: str) -> str:
+    """Lowercase and keep only [a-z0-9]+ runs, joined by single spaces."""
+    return " ".join(_WORD_RE.findall(title.lower()))
+
+
+def _parse_label(raw: object) -> GoldLabel:
+    if not isinstance(raw, dict):
+        raise ValueError("each expected label must be an object")
+    unknown = sorted(set(raw) - _LABEL_KEYS)
+    if unknown:
+        raise ValueError(f"unknown label key(s): {', '.join(unknown)}")
+    source = raw.get("source")
+    title = raw.get("title")
+    if source is None or title is None:
+        raise ValueError("each expected label needs 'source' and 'title'")
+    if source not in SOURCES:
+        raise ValueError(f"unknown source {source!r}; choose one of: {', '.join(SOURCES)}")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("label 'title' must be a non-blank string")
+    return GoldLabel(cast(Source, source), title)
+
+
+def _parse_question(data: object, seen: set[str]) -> EvalQuestion:
+    if not isinstance(data, dict):
+        raise ValueError("each line must be a JSON object")
+    unknown = sorted(set(data) - _KEYS)
+    if unknown:
+        raise ValueError(f"unknown key(s): {', '.join(unknown)}")
+    qid = data.get("id")
+    if not isinstance(qid, str) or not qid.strip():
+        raise ValueError("missing or blank 'id'")
+    if not _ID_RE.fullmatch(qid):
+        raise ValueError(f"id {qid!r} must match [a-z0-9-]+")
+    if qid in seen:
+        raise ValueError(f"duplicate id {qid!r}")
+    question = data.get("question")
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("missing or blank 'question'")
+    if "expected" not in data:
+        raise ValueError("missing 'expected' (use [] for an off-topic question)")
+    raw_expected = data["expected"]
+    if not isinstance(raw_expected, list):
+        raise ValueError("'expected' must be a list")
+    expected = tuple(_parse_label(item) for item in raw_expected)
+    verdict = data.get("verdict")
+    if verdict is not None:
+        if verdict not in ("yes", "no"):
+            raise ValueError(f"verdict must be 'yes' or 'no', got {verdict!r}")
+        if not expected:
+            raise ValueError("verdict is not allowed on an off-topic question")
+    notes = data.get("notes", "")
+    if not isinstance(notes, str):
+        raise ValueError("'notes' must be a string")
+    return EvalQuestion(qid, question, expected, cast(Verdict | None, verdict), notes)
+
+
+def load_questions(path: Path) -> list[EvalQuestion]:
+    """Read a questions JSONL file. Any bad line raises ValueError("path:line: reason")."""
+    text = path.read_text(encoding="utf-8-sig")  # FileNotFoundError propagates
+    questions: list[EvalQuestion] = []
+    seen: set[str] = set()
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path}:{lineno}: invalid JSON: {exc.msg}") from exc
+        try:
+            question = _parse_question(data, seen)
+        except ValueError as exc:
+            raise ValueError(f"{path}:{lineno}: {exc}") from exc
+        seen.add(question.id)
+        questions.append(question)
+    if not questions:
+        raise ValueError(f"{path}: no questions")
+    return questions
+
+
+def validate_labels(
+    questions: Sequence[EvalQuestion],
+    chunks: Sequence[Chunk],
+    sources: Sequence[Source] | None = None,
+) -> list[str]:
+    """One error per label whose (source, normalized title) is not in the chunks.
+
+    Labels in sources outside `sources` (None = all) are not checked: the run ignores them.
+    """
+    # source -> normalized title -> first original title (shown in suggestions)
+    titles: dict[str, dict[str, str]] = {}
+    for chunk in chunks:
+        titles.setdefault(chunk.source, {}).setdefault(normalize_title(chunk.title), chunk.title)
+    errors: list[str] = []
+    for question in questions:
+        for label in question.expected:
+            if sources is not None and label.source not in sources:
+                continue
+            known = titles.get(label.source, {})
+            key = normalize_title(label.title)
+            if key in known:
+                continue
+            close = difflib.get_close_matches(key, sorted(known))
+            suggestions = ", ".join(f"'{known[c]}'" for c in close)
+            hint = f" (did you mean: {suggestions}?)" if close else ""
+            errors.append(f"{question.id}: no {label.source} chunk titled '{label.title}'{hint}")
+    return errors
+
+
+# --- retrieval scoring ---
+
+
+@dataclass(frozen=True)
+class RetrievalResult:
+    question_id: str
+    hits: list[tuple[Source, str, bool]]  # (source, title, relevant) in returned order
+    found: list[GoldLabel]  # expected labels matched by at least one hit
+    missing: list[GoldLabel]
+    first_relevant_rank: int | None  # 1-based in the returned list
+
+    @property
+    def off_topic(self) -> bool:
+        return not self.found and not self.missing
+
+    @property
+    def label_recall(self) -> float | None:
+        """found / expected; None when off-topic."""
+        total = len(self.found) + len(self.missing)
+        return len(self.found) / total if total else None
+
+
+def score_retrieval(question: EvalQuestion, hits: Sequence[Hit]) -> RetrievalResult:
+    """A hit is relevant when its (source, normalized title) equals any expected label."""
+    wanted = {(label.source, normalize_title(label.title)) for label in question.expected}
+    scored: list[tuple[Source, str, bool]] = []
+    matched: set[tuple[str, str]] = set()
+    first: int | None = None
+    for rank, hit in enumerate(hits, start=1):
+        key = (hit.chunk.source, normalize_title(hit.chunk.title))
+        relevant = key in wanted
+        if relevant:
+            matched.add(key)
+            if first is None:
+                first = rank
+        scored.append((hit.chunk.source, hit.chunk.title, relevant))
+    found: list[GoldLabel] = []
+    missing: list[GoldLabel] = []
+    for label in question.expected:
+        hit_it = (label.source, normalize_title(label.title)) in matched
+        (found if hit_it else missing).append(label)
+    return RetrievalResult(question.id, scored, found, missing, first)
+
+
+# --- answer checks ---
+
+
+@dataclass(frozen=True)
+class AnswerCheck:
+    question_id: str
+    answer_text: str
+    cites_expected: bool | None  # a cited source matches a label; None when off-topic
+    no_invalid_citations: bool
+    says_not_covered: bool | None  # only for off-topic questions
+    verdict: Verdict | None  # leading yes/no found in the answer
+    verdict_ok: bool | None  # None when the question has no verdict
+    error: str | None  # LLMError message; the other fields are then None/False
+    model: str | None  # model the API reported
+    expected_verdict: Verdict | None = None  # the question's verdict label, for the report
+
+
+def leading_verdict(text: str) -> Verdict | None:
+    """The yes/no the answer opens with, after stripping whitespace, Markdown, and quotes."""
+    body = text.replace("’", "'").lstrip(_LEADING_JUNK)
+    while match := _LEADING_PREFIX_RE.match(body):
+        body = body[match.end() :].lstrip(_LEADING_JUNK)
+    words = _FIRST_WORD_RE.findall(body.lower())[:4]
+    # "I don't know" admits uncertainty; it is not a "no".
+    if words[:3] == ["i", "don't", "know"] or words == ["i", "do", "not", "know"]:
+        return None
+    # "You cannot..." / "It does not..." state a verdict too: skip one leading subject
+    # pronoun, then one auxiliary verb.
+    if words and words[0] in _SUBJECTS:
+        words = words[1:]
+    if words and words[0] in _AUXILIARIES:
+        words = words[1:]
+    if not words:
+        return None
+    word = words[0]
+    if word == "yes":
+        return "yes"
+    if word in _NO_WORDS:
+        return "no"
+    return None
+
+
+def says_not_covered(text: str) -> bool:
+    return text.strip() == NO_CONTEXT_ANSWER or _NOT_COVERED_RE.search(text) is not None
+
+
+def check_answer(question: EvalQuestion, answer: Answer) -> AnswerCheck:
+    wanted = {(label.source, normalize_title(label.title)) for label in question.expected}
+    cites: bool | None = None
+    if not question.off_topic:
+        cites = any(
+            (hit.chunk.source, normalize_title(hit.chunk.title)) in wanted
+            for hit in (answer.sources[n - 1] for n in answer.cited)
+        )
+    verdict = leading_verdict(answer.text)
+    return AnswerCheck(
+        question_id=question.id,
+        answer_text=answer.text,
+        cites_expected=cites,
+        no_invalid_citations=not answer.invalid_citations,
+        says_not_covered=says_not_covered(answer.text) if question.off_topic else None,
+        verdict=verdict,
+        verdict_ok=None if question.verdict is None else verdict == question.verdict,
+        error=None,
+        model=answer.completion.model if answer.completion is not None else None,
+        expected_verdict=question.verdict,
+    )
+
+
+def _failed_check(question: EvalQuestion, error: LLMError) -> AnswerCheck:
+    return AnswerCheck(
+        question.id, "", None, False, None, None, None, str(error), None, question.verdict
+    )
+
+
+# --- report ---
+
+
+def _share(flags: Sequence[bool]) -> float | None:
+    return sum(flags) / len(flags) if flags else None
+
+
+def _mean(values: Sequence[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def _ranking_metrics(results: Sequence[RetrievalResult], source: Source | None) -> Metrics:
+    """hit_rate / recall / mrr / noise, optionally restricted to one source's labels and hits."""
+    hit_rate: list[bool] = []
+    recall: list[float] = []
+    reciprocal: list[float] = []
+    noise: list[bool] = []
+    for result in results:
+        hits = [h for h in result.hits if source is None or h[0] == source]
+        noise.extend(not relevant for _, _, relevant in hits)
+        found = [lb for lb in result.found if source is None or lb.source == source]
+        missing = [lb for lb in result.missing if source is None or lb.source == source]
+        if not found and not missing:
+            continue  # off-topic, or no label of this source
+        rank = next((i for i, h in enumerate(hits, start=1) if h[2]), None)
+        hit_rate.append(rank is not None)
+        recall.append(len(found) / (len(found) + len(missing)))
+        reciprocal.append(1 / rank if rank is not None else 0.0)
+    return {
+        "questions": len(hit_rate),
+        "hit_rate": _share(hit_rate),
+        "recall": _mean(recall),
+        "mrr": _mean(reciprocal),
+        "noise": _share(noise),
+    }
+
+
+@dataclass(frozen=True)
+class EvalReport:
+    per_source: int
+    sources: list[Source]  # the sources searched
+    retrieval: list[RetrievalResult]
+    answers: list[AnswerCheck] = field(default_factory=list)  # empty unless --answers
+    skipped: list[str] = field(default_factory=list)  # ids with no labels left after --source
+
+    def metrics(self) -> Metrics:
+        """Overall metrics. Answer metrics only appear when answers were checked."""
+        on_topic = [r for r in self.retrieval if not r.off_topic]
+        off_topic = [r for r in self.retrieval if r.off_topic]
+        out = _ranking_metrics(self.retrieval, None)
+        out["questions"] = len(self.retrieval)
+        out["on_topic"] = len(on_topic)
+        out["off_topic"] = len(off_topic)
+        out["offtopic_hits"] = _mean([float(len(r.hits)) for r in off_topic])
+        if self.answers:
+            ok = [a for a in self.answers if a.error is None]
+            out["cites_expected"] = _share(
+                [a.cites_expected for a in ok if a.cites_expected is not None]
+            )
+            out["invalid_citations"] = _share([not a.no_invalid_citations for a in ok])
+            out["not_covered"] = _share(
+                [a.says_not_covered for a in ok if a.says_not_covered is not None]
+            )
+            out["verdict_ok"] = _share([a.verdict_ok for a in ok if a.verdict_ok is not None])
+            out["answer_errors"] = len(self.answers) - len(ok)
+        return out
+
+    def source_metrics(self) -> dict[Source, Metrics]:
+        """Per searched source: hit_rate/recall/mrr over questions with a label of that
+        source (MRR ranks within that source's hits), noise over that source's hits."""
+        return {source: _ranking_metrics(self.retrieval, source) for source in self.sources}
+
+
+def run_eval(
+    questions: Sequence[EvalQuestion],
+    searcher: Searcher,
+    *,
+    per_source: int = 4,
+    sources: Sequence[Source] | None = None,
+    answerer: Answerer | None = None,
+) -> EvalReport:
+    """Search each question and score the hits; with an answerer, also check its answers.
+
+    LLMAuthError propagates (every later call would fail too); any other LLMError is
+    recorded on that question's AnswerCheck and the run continues.
+    """
+    searched = [cast(Source, s) for s in SOURCES if sources is None or s in sources]
+    results: list[RetrievalResult] = []
+    answers: list[AnswerCheck] = []
+    skipped: list[str] = []
+    for question in questions:
+        labels = tuple(lb for lb in question.expected if lb.source in searched)
+        if question.expected and not labels:
+            skipped.append(question.id)
+            continue
+        scoped = EvalQuestion(question.id, question.question, labels, question.verdict)
+        hits = searcher.search(question.question, per_source=per_source, sources=sources)
+        results.append(score_retrieval(scoped, hits))
+        if answerer is not None:
+            try:
+                answer = answerer.answer(question.question)
+            except LLMAuthError:
+                raise
+            except LLMError as exc:
+                answers.append(_failed_check(scoped, exc))
+                continue
+            answers.append(check_answer(scoped, answer))
+    return EvalReport(per_source, searched, results, answers, skipped)
+
+
+# --- output ---
+
+_SNIPPET_CHARS = 60
+_HITS_SHOWN_PER_SOURCE = 3
+
+
+def _ascii(text: str) -> str:
+    return text.encode("ascii", "replace").decode("ascii")
+
+
+def _snippet(text: str) -> str:
+    one_line = " ".join(text.split())
+    if len(one_line) > _SNIPPET_CHARS:
+        one_line = one_line[:_SNIPPET_CHARS].rstrip() + "..."
+    return _ascii(one_line)
+
+
+def _fmt(value: float | int | None, digits: int = 2) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, int):
+        return str(value)
+    return f"{value:.{digits}f}"
+
+
+def _row(name: str, metrics: Metrics, keys: Sequence[str]) -> str:
+    cells = [f"{key} {_fmt(metrics.get(key), 1 if key == 'offtopic_hits' else 2)}" for key in keys]
+    return f"{name:<15}" + "  ".join(cells)
+
+
+def _labels(labels: Sequence[GoldLabel]) -> str:
+    return ", ".join(f"[{lb.source}] {_ascii(lb.title)}" for lb in labels)
+
+
+def _got(hits: Sequence[tuple[Source, str, bool]]) -> str:
+    if not hits:
+        return "nothing"
+    by_source: dict[str, list[str]] = {}
+    for source, title, _ in hits:
+        by_source.setdefault(source, []).append(_ascii(title))
+    parts = []
+    for name, titles in by_source.items():
+        shown = ", ".join(titles[:_HITS_SHOWN_PER_SOURCE])
+        more = ", ..." if len(titles) > _HITS_SHOWN_PER_SOURCE else ""
+        parts.append(f"{name}: {shown}{more}")
+    return "; ".join(parts)
+
+
+def _answer_failures(check: AnswerCheck) -> list[str]:
+    if check.error is not None:
+        return [f"error: {_snippet(check.error)}"]
+    quote = f'"{_snippet(check.answer_text)}"'
+    failures = []
+    if check.verdict_ok is False:
+        got = check.verdict or "none"
+        failures.append(f"verdict expected {check.expected_verdict}, got {got}: {quote}")
+    if check.cites_expected is False:
+        failures.append(f"cites no expected source: {quote}")
+    if not check.no_invalid_citations:
+        failures.append(f"cites a source number that does not exist: {quote}")
+    if check.says_not_covered is False:
+        failures.append(f"off-topic but did not say not covered: {quote}")
+    return failures
+
+
+def format_report(report: EvalReport, *, verbose: bool = False) -> str:
+    """Plain-ASCII summary table, then misses, answer failures, and skipped questions."""
+    m = report.metrics()
+    lines = [
+        f"Eval: {m['questions']} questions ({m['on_topic']} on-topic, {m['off_topic']} "
+        f"off-topic), k={report.per_source} per source, sources: {', '.join(report.sources)}",
+        "",
+        _row("overall", m, ["hit_rate", "recall", "mrr", "noise", "offtopic_hits"]),
+    ]
+    for source, sm in report.source_metrics().items():
+        lines.append(_row(source, sm, ["hit_rate", "recall", "mrr", "noise"]))
+    if report.answers:
+        answer_keys = ["cites_expected", "invalid_citations", "not_covered", "verdict_ok"]
+        row = _row("answers", m, answer_keys)
+        lines += ["", f"{row}  errors {m['answer_errors']}"]
+
+    misses = [r for r in report.retrieval if not r.off_topic and r.first_relevant_rank is None]
+    failures = [(a.question_id, f) for a in report.answers for f in _answer_failures(a)]
+    width = (
+        max(
+            (len(qid) for qid in [r.question_id for r in misses] + [q for q, _ in failures]),
+            default=0,
+        )
+        + 1
+    )
+    if misses or failures or report.skipped:
+        lines.append("")
+    if misses:
+        lines.append("Misses (no relevant hit):")
+        lines += [
+            f"  {r.question_id:<{width}}expected {_labels(r.missing)}; got {_got(r.hits)}"
+            for r in misses
+        ]
+    if failures:
+        lines.append("Answer check failures:")
+        lines += [f"  {qid:<{width}}{failure}" for qid, failure in failures]
+    if report.skipped:
+        lines.append(f"Skipped (no labels in the selected sources): {', '.join(report.skipped)}")
+
+    if verbose:
+        answers = {a.question_id: a for a in report.answers}
+        lines += ["", "Questions:"]
+        for r in report.retrieval:
+            rank = r.first_relevant_rank if r.first_relevant_rank is not None else "-"
+            kind = "off-topic" if r.off_topic else f"recall {_fmt(r.label_recall)}  rank {rank}"
+            lines.append(f"  {r.question_id}  {kind}")
+            lines += [
+                f"    [{'x' if relevant else ' '}] {source}: {_ascii(title)}"
+                for source, title, relevant in r.hits
+            ]
+            if r.question_id in answers:
+                check = answers[r.question_id]
+                text = check.error if check.error is not None else check.answer_text
+                lines.append(f"    answer: {_snippet(text)}")
+    return "\n".join(lines)
+
+
+def report_to_json(report: EvalReport, meta: Mapping[str, object]) -> dict[str, object]:
+    """JSON-ready dict: run metadata, metrics, and one merged entry per scored question."""
+    answers = {a.question_id: a for a in report.answers}
+    questions: list[dict[str, object]] = []
+    for r in report.retrieval:
+        entry: dict[str, object] = {
+            "id": r.question_id,
+            "off_topic": r.off_topic,
+            "label_recall": r.label_recall,
+            "first_relevant_rank": r.first_relevant_rank,
+            "found": [asdict(lb) for lb in r.found],
+            "missing": [asdict(lb) for lb in r.missing],
+            "hits": [{"source": s, "title": t, "relevant": rel} for s, t, rel in r.hits],
+        }
+        if r.question_id in answers:
+            check = asdict(answers[r.question_id])
+            del check["question_id"]
+            entry.update(check)
+        questions.append(entry)
+    return {
+        "meta": dict(meta),
+        "metrics": report.metrics(),
+        "source_metrics": dict(report.source_metrics()),
+        "skipped": list(report.skipped),
+        "questions": questions,
+    }

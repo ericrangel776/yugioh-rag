@@ -64,6 +64,7 @@ class Retriever:
         self._collection = open_client(index_dir).get_collection(
             COLLECTION, embedding_function=None
         )
+        self._chunks = tuple(chunks)
         self._by_id = {c.id: c for c in chunks}
         self._ids: dict[str, list[str]] = {}
         self._bm25: dict[str, BM25Okapi] = {}
@@ -75,6 +76,11 @@ class Retriever:
             corpus = [tokenize(c.title + " " + c.text) for c in members]
             if any(corpus):  # BM25Okapi divides by the average length
                 self._bm25[source] = BM25Okapi(corpus)
+
+    @property
+    def chunks(self) -> tuple[Chunk, ...]:
+        """Every indexed chunk, in load order."""
+        return self._chunks
 
     def _vector_ranking(self, query_vec: list[float], source: str) -> list[str]:
         n = min(self._candidates, len(self._ids[source]))

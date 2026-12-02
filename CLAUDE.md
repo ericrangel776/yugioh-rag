@@ -20,6 +20,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - Answer one question with citations (needs `LLM_API_KEY`):
   `uv run yugioh-rag ask QUESTION [--k N] [--source S]... [--show-context]`
 - Question loop (index loaded once, no history): `uv run yugioh-rag chat [--k N] [--source S]...`
+- Evaluate (retrieval metrics offline; `--answers` also checks real LLM answers, needs `LLM_API_KEY`):
+  `uv run yugioh-rag eval [--questions PATH] [--k N] [--source S]... [--answers] [--out FILE] [--verbose]`
+  (questions default `eval/questions.jsonl`; put `--out` files in `eval/runs/`, which is gitignored)
 
 ## Stack
 - Python >=3.12, uv for packages and environments, pytest, ruff, mypy (strict).
@@ -32,8 +35,11 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 ## Architecture
 - `src/yugioh_rag/config.py` - the only module that reads env vars, `.env`, and settings
 - `src/yugioh_rag/cli.py` - `yugioh-rag` console script (`fetch`, `ingest`, `index`, `search`,
-  `ask`, `chat`)
+  `ask`, `chat`, `eval`)
 - `src/yugioh_rag/answer.py` - retrieve, prompt the LLM with numbered sources, parse citations
+- `src/yugioh_rag/evaluation.py` - load labeled questions, score retrieval (hit rate, recall, MRR,
+  noise), deterministic answer checks, ASCII report and JSON results
+- `eval/questions.jsonl` - hand-labeled eval questions (labels are source + title)
 - `src/yugioh_rag/ingestion/` - fetch (network, `fetch.py`) and chunk (offline) the rulebook,
   card text, and card rulings; `pipeline.py` writes `chunks.jsonl`
 - `src/yugioh_rag/retrieval/` - embed, index (Chroma), and search chunks

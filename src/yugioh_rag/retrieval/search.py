@@ -61,9 +61,18 @@ class Hit:
 class Retriever:
     """Loads the index once; each search fuses vector and BM25 rankings per source."""
 
-    def __init__(self, index_dir: Path, embedder: Embedder, *, candidates: int = 50) -> None:
+    def __init__(
+        self,
+        index_dir: Path,
+        embedder: Embedder,
+        *,
+        candidates: int = 50,
+        max_distance: float | None = None,
+    ) -> None:
         if candidates < 1:
             raise ValueError("candidates must be at least 1")
+        if max_distance is not None and max_distance <= 0:
+            raise ValueError("max_distance must be > 0 or None")
         model, chunks = load_indexed_chunks(index_dir)
         if model != embedder.model_name:
             raise IndexMismatchError(
@@ -72,6 +81,7 @@ class Retriever:
             )
         self._embedder = embedder
         self._candidates = candidates
+        self._max_distance = max_distance
         self._collection = open_client(index_dir).get_collection(
             COLLECTION, embedding_function=None
         )
@@ -92,6 +102,11 @@ class Retriever:
     def chunks(self) -> tuple[Chunk, ...]:
         """Every indexed chunk, in load order."""
         return self._chunks
+
+    @property
+    def max_distance(self) -> float | None:
+        """Hits farther than this cosine distance are dropped; None = no cutoff."""
+        return self._max_distance
 
     def _vector_ranking(
         self, query_vec: list[float], source: str
@@ -158,9 +173,11 @@ class Retriever:
             distance.update(
                 self._distances_from_embeddings(query_vec, [i for i in top if i not in distance])
             )
+            limit = self._max_distance
             hits.extend(
                 Hit(self._by_id[i], fused[i], vector_rank.get(i), bm25_rank.get(i), distance[i])
                 for i in top
+                if limit is None or distance[i] <= limit  # no backfill from lower ranks
             )
         hits.sort(key=lambda h: (-h.score, h.chunk.id))
         return hits

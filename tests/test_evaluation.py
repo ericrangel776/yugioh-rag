@@ -8,11 +8,14 @@ import pytest
 from yugioh_rag.answer import NO_CONTEXT_ANSWER, Answer, Answerer
 from yugioh_rag.evaluation import (
     EvalQuestion,
+    EvalReport,
     GoldLabel,
     check_answer,
+    format_report,
     leading_verdict,
     load_questions,
     normalize_title,
+    report_to_json,
     run_eval,
     says_not_covered,
     score_retrieval,
@@ -518,3 +521,148 @@ def test_run_eval_does_not_answer_skipped_questions() -> None:
     report = run_eval(QUESTIONS, SEARCH, sources=["rulebook"], answerer=answerer)
     assert report.skipped == ["b"]
     assert [a.question_id for a in report.answers] == ["a", "c", "d"]
+
+
+# --- report output ---
+
+
+def answered_report() -> EvalReport:
+    provider = FakeProvider(
+        {
+            "a?": "Yes, but only if a card or effect lets you — see [2].",
+            "b?": LLMError("timeout"),
+            "c?": "No [1] [7].",
+            "d?": "Pepperoni [1].",
+        }
+    )
+    questions = [
+        EvalQuestion("a", "a?", QUESTIONS[0].expected, "no"),
+        QUESTIONS[1],
+        QUESTIONS[2],
+        QUESTIONS[3],
+    ]
+    return run_eval(questions, SEARCH, per_source=2, answerer=Answerer(SEARCH, provider))
+
+
+def test_format_report_retrieval_only() -> None:
+    searcher = FakeSearcher({**SEARCH.hits, "c?": [hit("rulebook", "PLAYER�S TURN")]})
+    text = format_report(run_eval(QUESTIONS, searcher, per_source=2))
+    assert text.isascii()
+    lines = text.splitlines()
+    assert lines[0] == (
+        "Eval: 4 questions (3 on-topic, 1 off-topic), k=2 per source, "
+        "sources: rulebook, card_text, card_rulings"
+    )
+    assert lines[2] == (
+        "overall        hit_rate 0.67  recall 0.50  mrr 0.50  noise 0.75  offtopic_hits 3.0"
+    )
+    assert lines[3] == "rulebook       hit_rate 0.50  recall 0.50  mrr 0.50  noise 0.75"
+    assert lines[4] == "card_text      hit_rate 0.00  recall 0.00  mrr 0.00  noise 1.00"
+    assert "answers" not in text
+    assert "Misses (no relevant hit):" in lines
+    assert "  c expected [rulebook] Damage Step; got rulebook: PLAYER?S TURN" in lines
+    assert "Answer check failures:" not in text
+    assert "Skipped" not in text
+
+
+def test_format_report_none_prints_dash_and_lists_skipped() -> None:
+    report = run_eval(QUESTIONS, SEARCH, sources=["card_text"])
+    lines = format_report(report).splitlines()
+    # a's only card_text label is missed; no off-topic... d is off-topic and kept.
+    assert "card_text      hit_rate 0.00  recall 0.00  mrr 0.00  noise 1.00" in lines
+    assert lines[-1] == "Skipped (no labels in the selected sources): b, c"
+    empty = run_eval([q("d")], FakeSearcher({"d?": []}))
+    assert format_report(empty).splitlines()[2] == (
+        "overall        hit_rate -  recall -  mrr -  noise -  offtopic_hits 0.0"
+    )
+
+
+def test_format_report_got_truncates_per_source() -> None:
+    hits = [hit("rulebook", f"T{i}") for i in range(5)] + [hit("card_text", "Pot of Greed")]
+    report = run_eval([q("c", ("rulebook", "Damage Step"))], FakeSearcher({"c?": hits}))
+    expected = (
+        "  c expected [rulebook] Damage Step; got rulebook: T0, T1, T2, ...; card_text: "
+        "Pot of Greed"
+    )
+    assert expected in format_report(report).splitlines()
+    nothing = run_eval([q("c", ("rulebook", "Damage Step"))], FakeSearcher({"c?": []}))
+    assert format_report(nothing).splitlines()[-1].endswith("got nothing")
+
+
+def test_format_report_with_answers() -> None:
+    text = format_report(answered_report())
+    assert text.isascii()
+    lines = text.splitlines()
+    assert (
+        "answers        cites_expected 0.50  invalid_citations 0.33  not_covered 0.00  "
+        "verdict_ok 0.00  errors 1"
+    ) in lines
+    start = lines.index("Answer check failures:")
+    assert lines[start + 1 :] == [
+        '  a verdict expected no, got yes: "Yes, but only if a card or effect lets you ? see [2]."',
+        "  b error: timeout",
+        '  c cites no expected source: "No [1] [7]."',
+        '  c cites a source number that does not exist: "No [1] [7]."',
+        '  d off-topic but did not say not covered: "Pepperoni [1]."',
+    ]
+
+
+def test_format_report_long_answer_is_truncated() -> None:
+    provider = FakeProvider({"d?": "word " * 40})
+    report = run_eval([q("d")], SEARCH, answerer=Answerer(SEARCH, provider))
+    line = format_report(report).splitlines()[-1]
+    assert line.endswith('word word..."')
+    assert len(line) < 120
+
+
+def test_format_report_verbose_lists_every_question() -> None:
+    lines = format_report(answered_report(), verbose=True).splitlines()
+    start = lines.index("Questions:")
+    assert lines[start + 1 : start + 4] == [
+        "  a  recall 0.50  rank 2",
+        "    [ ] card_text: Pot of Greed",
+        "    [x] rulebook: Trap Cards",
+    ]
+    assert "  d  off-topic" in lines
+    assert "    answer: timeout" in lines
+    assert "Questions:" not in format_report(answered_report())
+
+
+def test_report_to_json_round_trips() -> None:
+    report = answered_report()
+    meta = {"questions_file": "eval/questions.jsonl", "llm_models_reported": ["fake-reported"]}
+    data = report_to_json(report, meta)
+    assert json.loads(json.dumps(data, ensure_ascii=True)) == data
+    assert data["meta"] == meta
+    assert data["metrics"] == report.metrics()
+    assert set(data["source_metrics"]) == {"rulebook", "card_text", "card_rulings"}  # type: ignore[arg-type]
+    assert data["skipped"] == []
+    questions = data["questions"]
+    assert isinstance(questions, list)
+    a = questions[0]
+    assert a["id"] == "a"
+    assert a["first_relevant_rank"] == 2
+    assert a["label_recall"] == 0.5
+    assert a["found"] == [{"source": "rulebook", "title": "Trap Cards"}]
+    assert a["missing"] == [{"source": "card_text", "title": "Raigeki"}]
+    assert a["hits"] == [
+        {"source": "card_text", "title": "Pot of Greed", "relevant": False},
+        {"source": "rulebook", "title": "Trap Cards", "relevant": True},
+    ]
+    assert a["verdict"] == "yes"
+    assert a["expected_verdict"] == "no"
+    assert a["verdict_ok"] is False
+    assert a["model"] == "fake-reported"
+    assert "question_id" not in a
+    assert questions[1]["error"] == "timeout"
+    # Non-ASCII answer text is escaped in the JSON, not replaced.
+    dumped = json.dumps(data, ensure_ascii=True)
+    assert dumped.isascii()
+    assert "—" in json.loads(dumped)["questions"][0]["answer_text"]
+
+
+def test_report_to_json_without_answers_has_no_answer_fields() -> None:
+    data = report_to_json(run_eval(QUESTIONS, SEARCH), {})
+    entry = data["questions"][0]  # type: ignore[index]
+    assert "answer_text" not in entry
+    assert "cites_expected" not in data["metrics"]  # type: ignore[operator]

@@ -6,8 +6,8 @@ Named `evaluation` so it does not shadow the `eval` builtin.
 import difflib
 import json
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal, cast
 
@@ -212,6 +212,7 @@ class AnswerCheck:
     verdict_ok: bool | None  # None when the question has no verdict
     error: str | None  # LLMError message; the other fields are then None/False
     model: str | None  # model the API reported
+    expected_verdict: Verdict | None = None  # the question's verdict label, for the report
 
 
 def leading_verdict(text: str) -> Verdict | None:
@@ -254,11 +255,14 @@ def check_answer(question: EvalQuestion, answer: Answer) -> AnswerCheck:
         verdict_ok=None if question.verdict is None else verdict == question.verdict,
         error=None,
         model=answer.completion.model if answer.completion is not None else None,
+        expected_verdict=question.verdict,
     )
 
 
 def _failed_check(question: EvalQuestion, error: LLMError) -> AnswerCheck:
-    return AnswerCheck(question.id, "", None, False, None, None, None, str(error), None)
+    return AnswerCheck(
+        question.id, "", None, False, None, None, None, str(error), None, question.verdict
+    )
 
 
 # --- report ---
@@ -369,3 +373,153 @@ def run_eval(
                 continue
             answers.append(check_answer(scoped, answer))
     return EvalReport(per_source, searched, results, answers, skipped)
+
+
+# --- output ---
+
+_SNIPPET_CHARS = 60
+_HITS_SHOWN_PER_SOURCE = 3
+
+
+def _ascii(text: str) -> str:
+    return text.encode("ascii", "replace").decode("ascii")
+
+
+def _snippet(text: str) -> str:
+    one_line = " ".join(text.split())
+    if len(one_line) > _SNIPPET_CHARS:
+        one_line = one_line[:_SNIPPET_CHARS].rstrip() + "..."
+    return _ascii(one_line)
+
+
+def _fmt(value: float | int | None, digits: int = 2) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, int):
+        return str(value)
+    return f"{value:.{digits}f}"
+
+
+def _row(name: str, metrics: Metrics, keys: Sequence[str]) -> str:
+    cells = [f"{key} {_fmt(metrics.get(key), 1 if key == 'offtopic_hits' else 2)}" for key in keys]
+    return f"{name:<15}" + "  ".join(cells)
+
+
+def _labels(labels: Sequence[GoldLabel]) -> str:
+    return ", ".join(f"[{lb.source}] {_ascii(lb.title)}" for lb in labels)
+
+
+def _got(hits: Sequence[tuple[Source, str, bool]]) -> str:
+    if not hits:
+        return "nothing"
+    by_source: dict[str, list[str]] = {}
+    for source, title, _ in hits:
+        by_source.setdefault(source, []).append(_ascii(title))
+    parts = []
+    for name, titles in by_source.items():
+        shown = ", ".join(titles[:_HITS_SHOWN_PER_SOURCE])
+        more = ", ..." if len(titles) > _HITS_SHOWN_PER_SOURCE else ""
+        parts.append(f"{name}: {shown}{more}")
+    return "; ".join(parts)
+
+
+def _answer_failures(check: AnswerCheck) -> list[str]:
+    if check.error is not None:
+        return [f"error: {_snippet(check.error)}"]
+    quote = f'"{_snippet(check.answer_text)}"'
+    failures = []
+    if check.verdict_ok is False:
+        got = check.verdict or "none"
+        failures.append(f"verdict expected {check.expected_verdict}, got {got}: {quote}")
+    if check.cites_expected is False:
+        failures.append(f"cites no expected source: {quote}")
+    if not check.no_invalid_citations:
+        failures.append(f"cites a source number that does not exist: {quote}")
+    if check.says_not_covered is False:
+        failures.append(f"off-topic but did not say not covered: {quote}")
+    return failures
+
+
+def format_report(report: EvalReport, *, verbose: bool = False) -> str:
+    """Plain-ASCII summary table, then misses, answer failures, and skipped questions."""
+    m = report.metrics()
+    lines = [
+        f"Eval: {m['questions']} questions ({m['on_topic']} on-topic, {m['off_topic']} "
+        f"off-topic), k={report.per_source} per source, sources: {', '.join(report.sources)}",
+        "",
+        _row("overall", m, ["hit_rate", "recall", "mrr", "noise", "offtopic_hits"]),
+    ]
+    for source, sm in report.source_metrics().items():
+        lines.append(_row(source, sm, ["hit_rate", "recall", "mrr", "noise"]))
+    if report.answers:
+        answer_keys = ["cites_expected", "invalid_citations", "not_covered", "verdict_ok"]
+        row = _row("answers", m, answer_keys)
+        lines += ["", f"{row}  errors {m['answer_errors']}"]
+
+    misses = [r for r in report.retrieval if not r.off_topic and r.first_relevant_rank is None]
+    failures = [(a.question_id, f) for a in report.answers for f in _answer_failures(a)]
+    width = (
+        max(
+            (len(qid) for qid in [r.question_id for r in misses] + [q for q, _ in failures]),
+            default=0,
+        )
+        + 1
+    )
+    if misses or failures or report.skipped:
+        lines.append("")
+    if misses:
+        lines.append("Misses (no relevant hit):")
+        lines += [
+            f"  {r.question_id:<{width}}expected {_labels(r.missing)}; got {_got(r.hits)}"
+            for r in misses
+        ]
+    if failures:
+        lines.append("Answer check failures:")
+        lines += [f"  {qid:<{width}}{failure}" for qid, failure in failures]
+    if report.skipped:
+        lines.append(f"Skipped (no labels in the selected sources): {', '.join(report.skipped)}")
+
+    if verbose:
+        answers = {a.question_id: a for a in report.answers}
+        lines += ["", "Questions:"]
+        for r in report.retrieval:
+            rank = r.first_relevant_rank if r.first_relevant_rank is not None else "-"
+            kind = "off-topic" if r.off_topic else f"recall {_fmt(r.label_recall)}  rank {rank}"
+            lines.append(f"  {r.question_id}  {kind}")
+            lines += [
+                f"    [{'x' if relevant else ' '}] {source}: {_ascii(title)}"
+                for source, title, relevant in r.hits
+            ]
+            if r.question_id in answers:
+                check = answers[r.question_id]
+                text = check.error if check.error is not None else check.answer_text
+                lines.append(f"    answer: {_snippet(text)}")
+    return "\n".join(lines)
+
+
+def report_to_json(report: EvalReport, meta: Mapping[str, object]) -> dict[str, object]:
+    """JSON-ready dict: run metadata, metrics, and one merged entry per scored question."""
+    answers = {a.question_id: a for a in report.answers}
+    questions: list[dict[str, object]] = []
+    for r in report.retrieval:
+        entry: dict[str, object] = {
+            "id": r.question_id,
+            "off_topic": r.off_topic,
+            "label_recall": r.label_recall,
+            "first_relevant_rank": r.first_relevant_rank,
+            "found": [asdict(lb) for lb in r.found],
+            "missing": [asdict(lb) for lb in r.missing],
+            "hits": [{"source": s, "title": t, "relevant": rel} for s, t, rel in r.hits],
+        }
+        if r.question_id in answers:
+            check = asdict(answers[r.question_id])
+            del check["question_id"]
+            entry.update(check)
+        questions.append(entry)
+    return {
+        "meta": dict(meta),
+        "metrics": report.metrics(),
+        "source_metrics": dict(report.source_metrics()),
+        "skipped": list(report.skipped),
+        "questions": questions,
+    }

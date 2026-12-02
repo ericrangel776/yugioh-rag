@@ -1,5 +1,6 @@
 """Hybrid search: BM25 keyword ranking + vector ranking, fused with Reciprocal Rank Fusion."""
 
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -26,6 +27,15 @@ def tokenize(text: str) -> list[str]:
     return [t for t in _TOKEN_RE.findall(text.lower()) if t not in STOPWORDS]
 
 
+def cosine_distance(a: Sequence[float], b: Sequence[float]) -> float:
+    """1 - cosine similarity; 1.0 when either vector is all zeros."""
+    dot = math.fsum(x * y for x, y in zip(a, b, strict=True))
+    norm = math.sqrt(math.fsum(x * x for x in a)) * math.sqrt(math.fsum(y * y for y in b))
+    if norm == 0:
+        return 1.0
+    return 1.0 - dot / norm
+
+
 def rrf(rankings: Sequence[Sequence[str]], k: int = 60) -> dict[str, float]:
     """Reciprocal Rank Fusion: score(id) = sum over rankings of 1 / (k + rank), rank 1-based."""
     scores: dict[str, float] = {}
@@ -45,6 +55,7 @@ class Hit:
     score: float  # RRF score
     vector_rank: int | None  # 1-based within its source; None if not in that list
     bm25_rank: int | None
+    distance: float | None = None  # cosine distance to the query (1 - cos); None only for fakes
 
 
 class Retriever:
@@ -82,13 +93,38 @@ class Retriever:
         """Every indexed chunk, in load order."""
         return self._chunks
 
-    def _vector_ranking(self, query_vec: list[float], source: str) -> list[str]:
+    def _vector_ranking(
+        self, query_vec: list[float], source: str
+    ) -> tuple[list[str], dict[str, float]]:
+        """Nearest ids for the query in one source, and their cosine distances."""
         n = min(self._candidates, len(self._ids[source]))
         embeddings: list[Sequence[float]] = [query_vec]
         result = self._collection.query(
-            query_embeddings=embeddings, n_results=n, where={"source": source}
+            query_embeddings=embeddings,
+            n_results=n,
+            where={"source": source},
+            include=["distances"],
         )
-        return list(result["ids"][0])
+        ids = list(result["ids"][0])
+        distances = result["distances"]
+        if distances is None:
+            raise RuntimeError("Chroma query returned no distances")
+        return ids, {i: float(d) for i, d in zip(ids, distances[0], strict=True)}
+
+    def _distances_from_embeddings(
+        self, query_vec: list[float], ids: Sequence[str]
+    ) -> dict[str, float]:
+        """Cosine distances for ids outside the vector ranking, from their stored embeddings."""
+        if not ids:
+            return {}
+        result = self._collection.get(ids=list(ids), include=["embeddings"])
+        embeddings = result["embeddings"]
+        if embeddings is None:
+            raise RuntimeError("Chroma get returned no embeddings")
+        return {
+            str(i): cosine_distance(query_vec, [float(x) for x in emb])
+            for i, emb in zip(result["ids"], embeddings, strict=True)
+        }
 
     def _bm25_ranking(self, tokens: list[str], source: str) -> list[str]:
         bm25 = self._bm25.get(source)
@@ -113,14 +149,18 @@ class Retriever:
         tokens = tokenize(query)
         hits: list[Hit] = []
         for source in wanted:
-            vector = self._vector_ranking(query_vec, source)
+            vector, distance = self._vector_ranking(query_vec, source)
             keyword = self._bm25_ranking(tokens, source)
             vector_rank = {item_id: r for r, item_id in enumerate(vector, start=1)}
             bm25_rank = {item_id: r for r, item_id in enumerate(keyword, start=1)}
             fused = rrf([vector, keyword])
             top = sorted(fused, key=lambda i: (-fused[i], i))[:per_source]
+            distance.update(
+                self._distances_from_embeddings(query_vec, [i for i in top if i not in distance])
+            )
             hits.extend(
-                Hit(self._by_id[i], fused[i], vector_rank.get(i), bm25_rank.get(i)) for i in top
+                Hit(self._by_id[i], fused[i], vector_rank.get(i), bm25_rank.get(i), distance[i])
+                for i in top
             )
         hits.sort(key=lambda h: (-h.score, h.chunk.id))
         return hits

@@ -121,3 +121,40 @@ def test_chunks_returns_every_indexed_chunk(retriever: Retriever) -> None:
     assert isinstance(chunks, tuple)
     assert sorted(c.id for c in chunks) == sorted(c.id for c in FIXTURE)
     assert {c.id: c for c in chunks} == {c.id: c for c in FIXTURE}
+
+
+# --- cosine distances ---
+
+
+def _expected_distance(query: str, chunk: Chunk) -> float:
+    q, p = FakeEmbedder().embed_query(query), FakeEmbedder().embed_passages([chunk.text])[0]
+    return 1.0 - sum(a * b for a, b in zip(q, p, strict=True))
+
+
+def test_every_hit_has_a_distance_in_range(retriever: Retriever) -> None:
+    hits = retriever.search("draw cards chain damage")
+    assert hits
+    for hit in hits:
+        assert isinstance(hit.distance, float)
+        assert 0.0 <= hit.distance <= 2.0
+
+
+def test_vector_hit_distance_is_one_minus_cosine(retriever: Retriever) -> None:
+    query = "Ash Blossom chain searching"
+    hits = [h for h in retriever.search(query) if h.vector_rank is not None]
+    assert hits
+    for hit in hits:
+        assert hit.distance == pytest.approx(_expected_distance(query, hit.chunk), abs=1e-5)
+
+
+def test_bm25_only_hit_gets_distance_from_stored_embedding(
+    index_dir: Path, embedder: FakeEmbedder
+) -> None:
+    # Stopwords count in the fake embedding but not in BM25, so vectors favor rb-fusion
+    # ("to the GY") while BM25 ranks only rb-chain.
+    query = "Chain the the the the"
+    hits = Retriever(index_dir, embedder, candidates=1).search(query, sources=["rulebook"])
+    bm25_only = [h for h in hits if h.vector_rank is None]
+    assert [h.chunk.id for h in bm25_only] == ["rb-chain"]
+    for hit in bm25_only:
+        assert hit.distance == pytest.approx(_expected_distance(query, hit.chunk), abs=1e-5)

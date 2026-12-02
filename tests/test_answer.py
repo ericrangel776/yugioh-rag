@@ -90,6 +90,13 @@ def test_system_prompt_forbids_answering_from_memory() -> None:
     assert "[2]" in SYSTEM_PROMPT
 
 
+def test_system_prompt_puts_the_general_rule_before_exceptions() -> None:
+    rule = SYSTEM_PROMPT.index("begin with Yes or No for the general rule")
+    exceptions = SYSTEM_PROMPT.index("list any exceptions after it")
+    assert rule < exceptions
+    assert "For other questions, give the direct answer first" in SYSTEM_PROMPT
+
+
 # --- citations ---
 
 

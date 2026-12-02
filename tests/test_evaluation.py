@@ -10,6 +10,7 @@ from yugioh_rag.evaluation import (
     EvalQuestion,
     EvalReport,
     GoldLabel,
+    RetrievalResult,
     check_answer,
     format_report,
     leading_verdict,
@@ -646,8 +647,8 @@ def test_report_to_json_round_trips() -> None:
     assert a["found"] == [{"source": "rulebook", "title": "Trap Cards"}]
     assert a["missing"] == [{"source": "card_text", "title": "Raigeki"}]
     assert a["hits"] == [
-        {"source": "card_text", "title": "Pot of Greed", "relevant": False},
-        {"source": "rulebook", "title": "Trap Cards", "relevant": True},
+        {"source": "card_text", "title": "Pot of Greed", "relevant": False, "distance": None},
+        {"source": "rulebook", "title": "Trap Cards", "relevant": True, "distance": None},
     ]
     assert a["verdict"] == "yes"
     assert a["expected_verdict"] == "no"
@@ -666,3 +667,33 @@ def test_report_to_json_without_answers_has_no_answer_fields() -> None:
     entry = data["questions"][0]  # type: ignore[index]
     assert "answer_text" not in entry
     assert "cites_expected" not in data["metrics"]  # type: ignore[operator]
+
+
+# --- hit distances ---
+
+
+def _dist_hit(title: str, distance: float | None) -> Hit:
+    return Hit(Chunk(f"rb-{title}", "rulebook", title, "..."), 0.01, 1, None, distance)
+
+
+def test_score_retrieval_records_distances_in_hit_order() -> None:
+    hits = [_dist_hit("B", 0.25), _dist_hit("A", 0.123456), _dist_hit("C", None)]
+    result = score_retrieval(q("a", ("rulebook", "A")), hits)
+    assert result.distances == [0.25, 0.123456, None]
+    assert [title for _, title, _ in result.hits] == ["B", "A", "C"]
+
+
+def test_report_to_json_rounds_distances_and_writes_null_for_none() -> None:
+    hits = [_dist_hit("A", 0.123456), _dist_hit("B", None)]
+    report = run_eval([q("a", ("rulebook", "A"))], FakeSearcher({"a?": hits}))
+    entry = report_to_json(report, {})["questions"][0]  # type: ignore[index]
+    assert [h["distance"] for h in entry["hits"]] == [0.1235, None]
+
+
+def test_report_to_json_without_recorded_distances_writes_null() -> None:
+    result = RetrievalResult("a", [("rulebook", "A", True)], [GoldLabel("rulebook", "A")], [], 1)
+    report = EvalReport(per_source=4, sources=["rulebook"], retrieval=[result])
+    entry = report_to_json(report, {})["questions"][0]  # type: ignore[index]
+    assert entry["hits"] == [
+        {"source": "rulebook", "title": "A", "relevant": True, "distance": None}
+    ]

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from tests.retrieval.conftest import FakeEmbedder
-from yugioh_rag.ingestion.models import Chunk
+from yugioh_rag.ingestion.models import SOURCES, Chunk
 from yugioh_rag.retrieval.index import COLLECTION, IndexNotFoundError, build_index, open_client
 from yugioh_rag.retrieval.search import (
     DEFAULT_PER_SOURCE,
@@ -50,6 +50,10 @@ def test_per_source_quota(retriever: Retriever) -> None:
 
 def test_default_per_source_constant() -> None:
     assert DEFAULT_PER_SOURCE == {"rulebook": 5, "card_text": 4, "card_rulings": 4}
+
+
+def test_default_per_source_covers_every_source() -> None:
+    assert set(DEFAULT_PER_SOURCE) == set(SOURCES)
 
 
 def test_default_gives_five_rulebook_and_four_card_hits(retriever: Retriever) -> None:

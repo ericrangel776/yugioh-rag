@@ -1,8 +1,10 @@
+import os
 from pathlib import Path
 
 import pytest
 
-from yugioh_rag.config import load_settings
+from yugioh_rag import config
+from yugioh_rag.config import load_settings, read_env_file
 
 ENV_VARS = (
     "YUGIOH_RAG_DATA_DIR",
@@ -56,3 +58,123 @@ def test_embed_model_override(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_blank_embed_model_means_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("YUGIOH_RAG_EMBED_MODEL", "   ")
     assert load_settings().embed_model == "BAAI/bge-small-en-v1.5"
+
+
+# --- LLM settings and the env file ---
+
+
+def test_llm_defaults() -> None:
+    settings = load_settings()
+    assert settings.llm_provider == "deepseek"
+    assert settings.llm_api_key == ""
+    assert settings.llm_model == ""
+
+
+def test_llm_env_vars_are_read_and_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "  DeepSeek ")
+    monkeypatch.setenv("LLM_API_KEY", " sk-env ")
+    monkeypatch.setenv("LLM_MODEL", "deepseek-reasoner")
+    settings = load_settings()
+    assert settings.llm_provider == "deepseek"
+    assert settings.llm_api_key == "sk-env"
+    assert settings.llm_model == "deepseek-reasoner"
+
+
+def test_blank_provider_means_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "  ")
+    assert load_settings().llm_provider == "deepseek"
+
+
+def test_unknown_provider_is_not_validated_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "foo")
+    assert load_settings().llm_provider == "foo"
+
+
+def test_api_key_not_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-secret-123")
+    assert "sk-secret-123" not in repr(load_settings())
+
+
+def test_read_env_file_missing_gives_empty_dict(tmp_path: Path) -> None:
+    assert read_env_file(tmp_path / "nope.env") == {}
+
+
+def test_read_env_file_parses_comments_export_quotes_and_bom(tmp_path: Path) -> None:
+    path = tmp_path / "settings.env"
+    path.write_text(
+        "﻿# comment\n"
+        "\n"
+        "LLM_PROVIDER=deepseek\n"
+        "export LLM_API_KEY = sk-file \n"
+        'LLM_MODEL="deepseek chat"\n'
+        "SINGLE='quoted'\n"
+        "MISMATCHED=\"half'\n"
+        "EMPTY=\n"
+        "WITH_EQUALS=a=b\n"
+        "   # indented comment\n",
+        encoding="utf-8",
+    )
+    assert read_env_file(path) == {
+        "LLM_PROVIDER": "deepseek",
+        "LLM_API_KEY": "sk-file",
+        "LLM_MODEL": "deepseek chat",
+        "SINGLE": "quoted",
+        "MISMATCHED": "\"half'",
+        "EMPTY": "",
+        "WITH_EQUALS": "a=b",
+    }
+
+
+@pytest.mark.parametrize("line", ["JUST_A_WORD", "=value"])
+def test_read_env_file_malformed_line_names_line_number(tmp_path: Path, line: str) -> None:
+    path = tmp_path / "settings.env"
+    path.write_text(f"OK=1\n{line}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r":2: expected KEY=VALUE"):
+        read_env_file(path)
+
+
+def test_settings_read_from_env_file(tmp_path: Path) -> None:
+    path = tmp_path / "settings.env"
+    path.write_text(
+        "LLM_API_KEY=sk-file\nYUGIOH_RAG_REQUEST_DELAY=0.5\nYUGIOH_RAG_DATA_DIR=d\n",
+        encoding="utf-8",
+    )
+    settings = load_settings(path)
+    assert settings.llm_api_key == "sk-file"
+    assert settings.request_delay_seconds == 0.5
+    assert settings.data_dir == Path("d")
+
+
+def test_default_env_file_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "settings.env"
+    path.write_text("LLM_MODEL=from-default-file\n", encoding="utf-8")
+    monkeypatch.setattr(config, "ENV_FILE", path)
+    assert load_settings().llm_model == "from-default-file"
+
+
+def test_env_var_wins_over_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "settings.env"
+    path.write_text("LLM_API_KEY=sk-file\n", encoding="utf-8")
+    monkeypatch.setenv("LLM_API_KEY", "sk-env")
+    assert load_settings(path).llm_api_key == "sk-env"
+
+
+def test_blank_env_var_falls_back_to_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "settings.env"
+    path.write_text("LLM_API_KEY=sk-file\n", encoding="utf-8")
+    monkeypatch.setenv("LLM_API_KEY", "  ")
+    assert load_settings(path).llm_api_key == "sk-file"
+
+
+def test_env_file_does_not_modify_os_environ(tmp_path: Path) -> None:
+    path = tmp_path / "settings.env"
+    path.write_text("LLM_API_KEY=sk-file\n", encoding="utf-8")
+    load_settings(path)
+    assert "LLM_API_KEY" not in os.environ
+
+
+def test_malformed_env_file_raises_from_load_settings(tmp_path: Path) -> None:
+    path = tmp_path / "settings.env"
+    path.write_text("oops\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="expected KEY=VALUE"):
+        load_settings(path)

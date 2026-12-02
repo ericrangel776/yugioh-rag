@@ -1,17 +1,19 @@
-"""Application settings, read from environment variables.
+"""Application settings, read from environment variables and an optional `.env` file.
 
 This is the single place that reads configuration and secrets. Other modules
 import settings from here instead of calling os.environ themselves.
 """
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_DATA_DIR = Path("data")
 DEFAULT_USER_AGENT = "yugioh-rag/0.1 (personal project)"
 DEFAULT_REQUEST_DELAY = 1.0
 DEFAULT_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
+DEFAULT_LLM_PROVIDER = "deepseek"
+ENV_FILE = Path(".env")  # module-level so tests can monkeypatch it
 
 
 @dataclass(frozen=True)
@@ -20,11 +22,45 @@ class Settings:
     user_agent: str
     request_delay_seconds: float
     embed_model: str = DEFAULT_EMBED_MODEL
+    llm_provider: str = DEFAULT_LLM_PROVIDER
+    llm_api_key: str = field(default="", repr=False)  # never shown in repr/logs
+    llm_model: str = ""  # "" = the provider's default model
 
 
-def _read_float(name: str, default: float) -> float:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
+def read_env_file(path: Path) -> dict[str, str]:
+    """Parse a `.env` file of KEY=VALUE lines. A missing file gives an empty dict."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return {}
+    values: dict[str, str] = {}
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        key, sep, value = line.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise ValueError(f"{path}:{lineno}: expected KEY=VALUE")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[key] = value
+    return values
+
+
+def _get(name: str, file_vars: dict[str, str]) -> str:
+    """The real env var if set and non-blank, else the `.env` value, else ""."""
+    raw = os.environ.get(name, "")
+    if raw.strip():
+        return raw
+    return file_vars.get(name, "")
+
+
+def _read_float(name: str, raw: str, default: float) -> float:
+    if not raw.strip():
         return default
     try:
         value = float(raw)
@@ -35,14 +71,25 @@ def _read_float(name: str, default: float) -> float:
     return value
 
 
-def load_settings() -> Settings:
-    """Build Settings from environment variables, falling back to defaults."""
-    data_dir = os.environ.get("YUGIOH_RAG_DATA_DIR", "").strip()
-    user_agent = os.environ.get("YUGIOH_RAG_USER_AGENT", "").strip()
-    embed_model = os.environ.get("YUGIOH_RAG_EMBED_MODEL", "").strip()
+def load_settings(env_file: Path | None = None) -> Settings:
+    """Build Settings from env vars, then the `.env` file (default ENV_FILE), then defaults.
+
+    Real environment variables win over the file. The file never modifies os.environ.
+    """
+    file_vars = read_env_file(ENV_FILE if env_file is None else env_file)
+
+    def get(name: str) -> str:
+        return _get(name, file_vars).strip()
+
+    data_dir = get("YUGIOH_RAG_DATA_DIR")
     return Settings(
         data_dir=Path(data_dir) if data_dir else DEFAULT_DATA_DIR,
-        user_agent=user_agent or DEFAULT_USER_AGENT,
-        request_delay_seconds=_read_float("YUGIOH_RAG_REQUEST_DELAY", DEFAULT_REQUEST_DELAY),
-        embed_model=embed_model or DEFAULT_EMBED_MODEL,
+        user_agent=get("YUGIOH_RAG_USER_AGENT") or DEFAULT_USER_AGENT,
+        request_delay_seconds=_read_float(
+            "YUGIOH_RAG_REQUEST_DELAY", get("YUGIOH_RAG_REQUEST_DELAY"), DEFAULT_REQUEST_DELAY
+        ),
+        embed_model=get("YUGIOH_RAG_EMBED_MODEL") or DEFAULT_EMBED_MODEL,
+        llm_provider=get("LLM_PROVIDER").lower() or DEFAULT_LLM_PROVIDER,
+        llm_api_key=get("LLM_API_KEY"),
+        llm_model=get("LLM_MODEL"),
     )

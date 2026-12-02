@@ -31,7 +31,7 @@ class Searcher(Protocol):
     """What Answerer needs from retrieval; `Retriever` satisfies it."""
 
     def search(
-        self, query: str, *, per_source: int = 4, sources: Sequence[Source] | None = None
+        self, query: str, *, per_source: int | None = None, sources: Sequence[Source] | None = None
     ) -> list[Hit]: ...
 
 
@@ -86,10 +86,10 @@ class Answerer:
         searcher: Searcher,
         provider: LLMProvider,
         *,
-        per_source: int = 4,
+        per_source: int | None = None,
         sources: Sequence[Source] | None = None,
     ) -> None:
-        if per_source < 1:
+        if per_source is not None and per_source < 1:
             raise ValueError("per_source must be at least 1")
         self._searcher = searcher
         self._provider = provider

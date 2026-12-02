@@ -35,7 +35,7 @@ class FakeSearcher:
         self.calls: list[dict[str, Any]] = []
 
     def search(
-        self, query: str, *, per_source: int = 4, sources: Sequence[str] | None = None
+        self, query: str, *, per_source: int | None = None, sources: Sequence[str] | None = None
     ) -> list[Hit]:
         self.calls.append({"query": query, "per_source": per_source, "sources": sources})
         return self.hits
@@ -152,7 +152,7 @@ def test_per_source_and_sources_passed_to_searcher() -> None:
 def test_defaults_passed_to_searcher() -> None:
     searcher = FakeSearcher(HITS)
     Answerer(searcher, FakeProvider()).answer("q")
-    assert searcher.calls == [{"query": "q", "per_source": 4, "sources": None}]
+    assert searcher.calls == [{"query": "q", "per_source": None, "sources": None}]
 
 
 @pytest.mark.parametrize("question", ["", "   "])
@@ -166,6 +166,11 @@ def test_blank_question_raises(question: str) -> None:
 def test_per_source_zero_raises() -> None:
     with pytest.raises(ValueError, match="per_source"):
         Answerer(FakeSearcher(HITS), FakeProvider(), per_source=0)
+
+
+def test_per_source_negative_raises() -> None:
+    with pytest.raises(ValueError, match="per_source"):
+        Answerer(FakeSearcher(HITS), FakeProvider(), per_source=-1)
 
 
 def test_llm_error_propagates() -> None:

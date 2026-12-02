@@ -34,7 +34,13 @@ from yugioh_rag.ingestion.pipeline import NoSourcesError, run_ingest
 from yugioh_rag.llm import LLMAuthError, LLMConfigError, LLMError, LLMProvider, make_provider
 from yugioh_rag.retrieval.embed import EmbedderError, FastEmbedder
 from yugioh_rag.retrieval.index import IndexNotFoundError, build_index, load_chunks
-from yugioh_rag.retrieval.search import Hit, IndexMismatchError, IndexReadError, Retriever
+from yugioh_rag.retrieval.search import (
+    DEFAULT_PER_SOURCE,
+    Hit,
+    IndexMismatchError,
+    IndexReadError,
+    Retriever,
+)
 
 SNIPPET_CHARS = 240
 DEFAULT_QUESTIONS = Path("eval/questions.jsonl")
@@ -97,7 +103,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     search = sub.add_parser("search", help="Search the index (hybrid BM25 + vector).")
     search.add_argument("query", metavar="QUERY", help="The question or keywords to search for.")
-    search.add_argument("--k", type=_positive_int, default=4, help="Hits per source (default 4).")
+    search.add_argument(
+        "--k",
+        type=_positive_int,
+        default=None,
+        help="Hits per source (default: rulebook 5, others 4).",
+    )
     search.add_argument(
         "--source",
         action="append",
@@ -140,7 +151,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _add_retrieval_options(parser: argparse.ArgumentParser) -> None:
     """`--k` and `--source`, as in `search`."""
-    parser.add_argument("--k", type=_positive_int, default=4, help="Hits per source (default 4).")
+    parser.add_argument(
+        "--k",
+        type=_positive_int,
+        default=None,
+        help="Hits per source (default: rulebook 5, others 4).",
+    )
     parser.add_argument(
         "--source",
         action="append",
@@ -532,7 +548,9 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
     if out is not None:
         meta = {
             "questions_file": questions_path.as_posix(),
-            "per_source": args.k,
+            "per_source": (
+                args.k if args.k is not None else {s: DEFAULT_PER_SOURCE[s] for s in report.sources}
+            ),
             "sources": report.sources,
             "embed_model": settings.embed_model,
             "max_distance": settings.max_distance,

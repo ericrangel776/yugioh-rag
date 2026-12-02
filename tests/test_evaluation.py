@@ -199,7 +199,7 @@ class FakeSearcher:
         self.calls: list[dict[str, Any]] = []
 
     def search(
-        self, query: str, *, per_source: int = 4, sources: Sequence[Source] | None = None
+        self, query: str, *, per_source: int | None = None, sources: Sequence[Source] | None = None
     ) -> list[Hit]:
         self.calls.append({"query": query, "per_source": per_source, "sources": sources})
         return [h for h in self.hits[query] if sources is None or h.chunk.source in sources]
@@ -561,6 +561,16 @@ def answered_report() -> EvalReport:
         QUESTIONS[3],
     ]
     return run_eval(questions, SEARCH, per_source=2, answerer=Answerer(SEARCH, provider))
+
+
+def test_format_report_header_shows_default_k_of_searched_sources() -> None:
+    report = run_eval(QUESTIONS, SEARCH, sources=["rulebook", "card_rulings"])
+    assert report.per_source is None
+    assert (
+        format_report(report)
+        .splitlines()[0]
+        .endswith("k=rulebook 5, card_rulings 4, sources: rulebook, card_rulings")
+    )
 
 
 def test_format_report_retrieval_only() -> None:

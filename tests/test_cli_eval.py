@@ -73,7 +73,7 @@ class EvalRetriever:
         return tuple(CHUNKS)
 
     def search(
-        self, query: str, *, per_source: int = 4, sources: Sequence[Source] | None = None
+        self, query: str, *, per_source: int | None = None, sources: Sequence[Source] | None = None
     ) -> list[Hit]:
         EvalRetriever.calls.append({"query": query, "per_source": per_source, "sources": sources})
         if EvalRetriever.search_error is not None:
@@ -146,13 +146,13 @@ def test_eval_prints_report_and_exits_0(
     assert captured.out.isascii()
     lines = captured.out.splitlines()
     assert lines[0] == (
-        "Eval: 3 questions (2 on-topic, 1 off-topic), k=4 per source, "
+        "Eval: 3 questions (2 on-topic, 1 off-topic), k=rulebook 5, card_text 4, card_rulings 4, "
         "sources: rulebook, card_text, card_rulings"
     )
     assert lines[2].startswith("overall        hit_rate 1.00  recall 1.00  mrr 0.75")
     assert lines[2].endswith("offtopic_hits 3.0")
     assert "answers" not in captured.out
-    assert [c["per_source"] for c in retriever.calls] == [4, 4, 4]
+    assert [c["per_source"] for c in retriever.calls] == [None, None, None]
 
 
 def test_eval_default_questions_path(
@@ -176,6 +176,30 @@ def test_eval_exits_0_when_scores_are_bad(
     out = capsys.readouterr().out
     assert "hit_rate 0.00  recall 0.00  mrr 0.00  noise 1.00" in out
     assert "Misses (no relevant hit):" in out
+
+
+def test_eval_out_meta_per_source_is_k_when_given(
+    tmp_path: Path, retriever: type[EvalRetriever]
+) -> None:
+    out = tmp_path / "k2.json"
+    assert run("--questions", str(write_questions(tmp_path)), "--k", "2", "--out", str(out)) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["meta"]["per_source"] == 2
+
+
+def test_eval_out_meta_default_k_lists_only_searched_sources(
+    tmp_path: Path, retriever: type[EvalRetriever]
+) -> None:
+    out = tmp_path / "rb.json"
+    argv = [
+        "--questions",
+        str(write_questions(tmp_path)),
+        "--source",
+        "rulebook",
+        "--out",
+        str(out),
+    ]
+    assert run(*argv) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["meta"]["per_source"] == {"rulebook": 5}
 
 
 def test_eval_k_and_sources_passed_through(
@@ -218,7 +242,7 @@ def test_eval_out_writes_json_with_meta(
     data = json.loads(text)
     meta = data["meta"]
     assert meta["questions_file"] == questions.as_posix()
-    assert meta["per_source"] == 4
+    assert meta["per_source"] == {"rulebook": 5, "card_text": 4, "card_rulings": 4}
     assert meta["sources"] == ["rulebook", "card_text", "card_rulings"]
     assert meta["embed_model"] == "BAAI/bge-small-en-v1.5"
     assert meta["max_distance"] == 0.3

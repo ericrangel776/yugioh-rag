@@ -54,13 +54,20 @@ class FakeRetriever:
     error: Exception | None = None
     search_error: Exception | None = None
     max_distances: list[float | None] = []
+    name_matches: list[bool] = []
 
     def __init__(
-        self, index_dir: Path, embedder: FakeEmbedder, *, max_distance: float | None = None
+        self,
+        index_dir: Path,
+        embedder: FakeEmbedder,
+        *,
+        max_distance: float | None = None,
+        name_match: bool = False,
     ) -> None:
         if FakeRetriever.error is not None:
             raise FakeRetriever.error
         FakeRetriever.max_distances.append(max_distance)
+        FakeRetriever.name_matches.append(name_match)
         self.index_dir = index_dir
 
     def search(
@@ -80,6 +87,7 @@ def fake_retriever(
     FakeRetriever.hits = HITS
     FakeRetriever.error = None
     FakeRetriever.max_distances = []
+    FakeRetriever.name_matches = []
     FakeRetriever.search_error = None
     monkeypatch.setattr(cli, "Retriever", FakeRetriever)
     return FakeRetriever
@@ -408,3 +416,28 @@ def test_search_index_read_error_exits_1(
     fake_retriever.search_error = IndexReadError("index changed; run `yugioh-rag index`")
     assert cli.main(["search", "q"]) == 1
     assert "index changed" in capsys.readouterr().err
+
+
+# --- card-name matching ---
+
+
+def test_search_name_match_on_by_default(
+    data_dir: Path, fake_retriever: type[FakeRetriever]
+) -> None:
+    assert cli.main(["search", "q"]) == 0
+    assert fake_retriever.name_matches == [True]
+
+
+def test_search_no_name_match_flag(data_dir: Path, fake_retriever: type[FakeRetriever]) -> None:
+    assert cli.main(["search", "q", "--no-name-match"]) == 0
+    assert fake_retriever.name_matches == [False]
+
+
+def test_search_marks_named_hits(
+    data_dir: Path, fake_retriever: type[FakeRetriever], capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_retriever.hits = [Hit(CARD, 0.0164, 1, None, 0.5, name_match=True), HITS[0]]
+    assert cli.main(["search", "Pot of Greed"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "1. [card_text] Pot of Greed  rrf 0.0164  vec #1  bm25 -  dist 0.500  name"
+    assert not any(line.endswith("  name") for line in lines[1:])

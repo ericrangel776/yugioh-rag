@@ -427,3 +427,39 @@ def test_eval_out_write_failure_exits_1_without_traceback(
     captured = capsys.readouterr()
     assert captured.out.startswith("Eval: 3 questions")  # the report still printed
     assert f"Cannot write {out}: Permission denied" in captured.err
+
+
+def test_eval_bad_label_in_unsearched_source_is_ignored(
+    tmp_path: Path, retriever: type[EvalRetriever]
+) -> None:
+    typo = {**QUESTIONS[1], "expected": [{"source": "card_rulings", "title": "Ash"}]}
+    questions = write_questions(tmp_path, [QUESTIONS[0], typo])
+    assert run("--questions", str(questions), "--source", "rulebook") == 0
+
+
+def test_eval_out_check_creates_no_directories(
+    tmp_path: Path, retriever: type[EvalRetriever]
+) -> None:
+    out = tmp_path / "runs2" / "x" / "run.json"
+    retriever.error = IndexNotFoundError("no index")  # fail after the --out check
+    assert run("--questions", str(write_questions(tmp_path)), "--out", str(out)) == 1
+    assert not (tmp_path / "runs2").exists()
+
+
+def test_eval_out_under_a_file_exits_1_before_running(
+    tmp_path: Path, retriever: type[EvalRetriever], capsys: pytest.CaptureFixture[str]
+) -> None:
+    blocker = tmp_path / "blocker"
+    blocker.write_text("", encoding="utf-8")
+    out = blocker / "run.json"
+    assert run("--questions", str(write_questions(tmp_path)), "--out", str(out)) == 1
+    assert f"Cannot write {out}" in capsys.readouterr().err
+    assert retriever.built == 0
+
+
+def test_eval_corrupt_index_exits_1(
+    tmp_path: Path, retriever: type[EvalRetriever], capsys: pytest.CaptureFixture[str]
+) -> None:
+    retriever.error = ValueError("indexed chunk 'x' has unknown source 'faq'")
+    assert run("--questions", str(write_questions(tmp_path))) == 1
+    assert "unknown source 'faq'" in capsys.readouterr().err

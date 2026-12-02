@@ -387,6 +387,8 @@ def test_empty_denominators_are_none() -> None:
         ("It's a Quick Effect.", None),
         ("Is it a cost?", None),
         ("[1] It depends.", None),
+        ("I don't know.", None),
+        ("I do not know whether it can be chained.", None),
     ],
 )
 def test_leading_verdict(text: str, expected: str | None) -> None:
@@ -712,4 +714,16 @@ def test_report_to_json_without_recorded_distances_writes_null() -> None:
     entry = report_to_json(report, {})["questions"][0]  # type: ignore[index]
     assert entry["hits"] == [
         {"source": "rulebook", "title": "A", "relevant": True, "distance": None}
+    ]
+
+
+def test_validate_labels_ignores_sources_not_searched() -> None:
+    questions = [
+        EvalQuestion(
+            "a", "q", (GoldLabel("rulebook", "Trap Cards"), GoldLabel("card_rulings", "Typo"))
+        ),
+    ]
+    assert validate_labels(questions, CHUNKS, sources=["rulebook"]) == []
+    assert validate_labels(questions, CHUNKS, sources=["card_rulings"]) == [
+        "a: no card_rulings chunk titled 'Typo'"
     ]

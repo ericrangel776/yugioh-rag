@@ -12,7 +12,7 @@ from yugioh_rag import cli
 from yugioh_rag.ingestion.models import Chunk
 from yugioh_rag.retrieval.embed import EmbedderError
 from yugioh_rag.retrieval.index import IndexNotFoundError
-from yugioh_rag.retrieval.search import Hit, IndexMismatchError
+from yugioh_rag.retrieval.search import Hit, IndexMismatchError, IndexReadError
 
 RULEBOOK = Chunk(
     "rb-1",
@@ -52,6 +52,7 @@ class FakeRetriever:
     calls: list[dict[str, Any]] = []
     hits: list[Hit] = HITS
     error: Exception | None = None
+    search_error: Exception | None = None
     max_distances: list[float | None] = []
 
     def __init__(
@@ -66,6 +67,8 @@ class FakeRetriever:
         self, query: str, *, per_source: int = 4, sources: Sequence[str] | None = None
     ) -> list[Hit]:
         FakeRetriever.calls.append({"query": query, "per_source": per_source, "sources": sources})
+        if FakeRetriever.search_error is not None:
+            raise FakeRetriever.search_error
         return FakeRetriever.hits
 
 
@@ -77,6 +80,7 @@ def fake_retriever(
     FakeRetriever.hits = HITS
     FakeRetriever.error = None
     FakeRetriever.max_distances = []
+    FakeRetriever.search_error = None
     monkeypatch.setattr(cli, "Retriever", FakeRetriever)
     return FakeRetriever
 
@@ -363,7 +367,7 @@ def test_search_max_distance_off_disables(
     assert fake_retriever.max_distances == [None]
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "abc"])
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "", "  "])
 def test_search_bad_max_distance_exits_1_before_loading_index(
     data_dir: Path,
     fake_retriever: type[FakeRetriever],
@@ -395,3 +399,11 @@ def test_invalid_max_distance_env_var_is_rejected(
         cli.main(["search", "q"])
     assert "YUGIOH_RAG_MAX_DISTANCE must be a number > 0 or 'off'" in capsys.readouterr().err
     assert fake_retriever.max_distances == []
+
+
+def test_search_index_read_error_exits_1(
+    data_dir: Path, fake_retriever: type[FakeRetriever], capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_retriever.search_error = IndexReadError("index changed; run `yugioh-rag index`")
+    assert cli.main(["search", "q"]) == 1
+    assert "index changed" in capsys.readouterr().err

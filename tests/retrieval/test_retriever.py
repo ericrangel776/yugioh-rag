@@ -4,8 +4,8 @@ import pytest
 
 from tests.retrieval.conftest import FakeEmbedder
 from yugioh_rag.ingestion.models import Chunk
-from yugioh_rag.retrieval.index import IndexNotFoundError, build_index
-from yugioh_rag.retrieval.search import IndexMismatchError, Retriever
+from yugioh_rag.retrieval.index import COLLECTION, IndexNotFoundError, build_index, open_client
+from yugioh_rag.retrieval.search import IndexMismatchError, IndexReadError, Retriever
 
 FIXTURE = [
     Chunk("rb-chain", "rulebook", "Chain Links", "Each card effect activated forms a Chain Link."),
@@ -204,9 +204,19 @@ def test_max_distance_property(index_dir: Path, embedder: FakeEmbedder) -> None:
     assert Retriever(index_dir, embedder, max_distance=0.3).max_distance == 0.3
 
 
-@pytest.mark.parametrize("value", [0, -0.5])
+@pytest.mark.parametrize("value", [0, -0.5, float("nan")])
 def test_non_positive_max_distance_raises(
     index_dir: Path, embedder: FakeEmbedder, value: float
 ) -> None:
     with pytest.raises(ValueError, match="max_distance"):
         Retriever(index_dir, embedder, max_distance=value)
+
+
+def test_chunk_missing_from_index_raises_index_read_error(
+    index_dir: Path, embedder: FakeEmbedder
+) -> None:
+    retriever = Retriever(index_dir, embedder)
+    # The index changes after loading: BM25 still ranks ct-raigeki, but it has no embedding.
+    open_client(index_dir).get_collection(COLLECTION).delete(ids=["ct-raigeki"])
+    with pytest.raises(IndexReadError, match="yugioh-rag index"):
+        retriever.search("Raigeki", sources=["card_text"])

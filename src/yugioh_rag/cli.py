@@ -33,7 +33,7 @@ from yugioh_rag.ingestion.pipeline import NoSourcesError, run_ingest
 from yugioh_rag.llm import LLMAuthError, LLMConfigError, LLMError, LLMProvider, make_provider
 from yugioh_rag.retrieval.embed import EmbedderError, FastEmbedder
 from yugioh_rag.retrieval.index import IndexNotFoundError, build_index, load_chunks
-from yugioh_rag.retrieval.search import Hit, IndexMismatchError, Retriever
+from yugioh_rag.retrieval.search import Hit, IndexMismatchError, IndexReadError, Retriever
 
 SNIPPET_CHARS = 240
 DEFAULT_QUESTIONS = Path("eval/questions.jsonl")
@@ -329,7 +329,7 @@ def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
         return 1
     try:
         hits = retriever.search(args.query, per_source=args.k, sources=sources)
-    except EmbedderError as exc:
+    except (EmbedderError, IndexReadError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     if not hits:
@@ -402,6 +402,9 @@ def _cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
     except LLMAuthError:
         print(_auth_message(settings), file=sys.stderr)
         return 1
+    except IndexReadError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     except LLMError as exc:
         print(f"LLM request failed: {exc}", file=sys.stderr)
         return 1
@@ -429,6 +432,9 @@ def _cmd_chat(args: argparse.Namespace, settings: Settings) -> int:
             answer = answerer.answer(question)
         except LLMAuthError:
             print(_auth_message(settings), file=sys.stderr)
+            return 1
+        except IndexReadError as exc:  # the index changed under the session; retrying won't help
+            print(str(exc), file=sys.stderr)
             return 1
         except LLMError as exc:  # one failed question should not end the session
             print(f"LLM request failed: {exc}", file=sys.stderr)
@@ -489,7 +495,7 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
     except LLMAuthError:
         print(_auth_message(settings), file=sys.stderr)
         return 1
-    except EmbedderError as exc:
+    except (EmbedderError, IndexReadError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     print(format_report(report, verbose=args.verbose))
@@ -527,9 +533,12 @@ def main(argv: list[str] | None = None) -> int:
         settings = load_settings()
     except ValueError as exc:
         parser.error(str(exc))
-    if getattr(args, "max_distance", None) is not None:  # the flag wins over the setting
+    flag: str | None = getattr(args, "max_distance", None)
+    if flag is not None:  # the flag wins over the setting
         try:
-            max_distance = parse_max_distance("--max-distance", args.max_distance)
+            if not flag.strip():  # blank means "default" for the env var, not for the flag
+                raise ValueError(f"--max-distance must be a number > 0 or 'off', got {flag!r}")
+            max_distance = parse_max_distance("--max-distance", flag)
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 1

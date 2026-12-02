@@ -49,6 +49,10 @@ class IndexMismatchError(Exception):
     """The index was built with a different embedding model than the one configured."""
 
 
+class IndexReadError(Exception):
+    """The index returned incomplete data, e.g. it changed after the Retriever loaded it."""
+
+
 @dataclass(frozen=True)
 class Hit:
     chunk: Chunk
@@ -71,7 +75,7 @@ class Retriever:
     ) -> None:
         if candidates < 1:
             raise ValueError("candidates must be at least 1")
-        if max_distance is not None and max_distance <= 0:
+        if max_distance is not None and not max_distance > 0:  # also rejects NaN
             raise ValueError("max_distance must be > 0 or None")
         model, chunks = load_indexed_chunks(index_dir)
         if model != embedder.model_name:
@@ -123,7 +127,7 @@ class Retriever:
         ids = list(result["ids"][0])
         distances = result["distances"]
         if distances is None:
-            raise RuntimeError("Chroma query returned no distances")
+            raise IndexReadError("the index returned no distances")
         return ids, {i: float(d) for i, d in zip(ids, distances[0], strict=True)}
 
     def _distances_from_embeddings(
@@ -135,7 +139,7 @@ class Retriever:
         result = self._collection.get(ids=list(ids), include=["embeddings"])
         embeddings = result["embeddings"]
         if embeddings is None:
-            raise RuntimeError("Chroma get returned no embeddings")
+            raise IndexReadError("the index returned no embeddings")
         return {
             str(i): cosine_distance(query_vec, [float(x) for x in emb])
             for i, emb in zip(result["ids"], embeddings, strict=True)
@@ -173,6 +177,12 @@ class Retriever:
             distance.update(
                 self._distances_from_embeddings(query_vec, [i for i in top if i not in distance])
             )
+            missing = [i for i in top if i not in distance]
+            if missing:
+                raise IndexReadError(
+                    f"chunks {missing} are no longer in the index (it changed after loading); "
+                    "run `yugioh-rag index` and start again"
+                )
             limit = self._max_distance
             hits.extend(
                 Hit(self._by_id[i], fused[i], vector_rank.get(i), bm25_rank.get(i), distance[i])

@@ -15,7 +15,7 @@ from yugioh_rag.config import Settings
 from yugioh_rag.ingestion.models import Chunk, Source
 from yugioh_rag.llm import Completion, LLMAuthError, LLMConfigError, LLMError, Message
 from yugioh_rag.retrieval.index import IndexNotFoundError
-from yugioh_rag.retrieval.search import Hit
+from yugioh_rag.retrieval.search import Hit, IndexReadError
 
 TRAP = Chunk("rb-trap", "rulebook", "Trap Cards", "Set it first; activate next turn.")
 CHAIN = Chunk("rb-chain", "rulebook", "Chain Links", "Each effect forms a Chain Link.")
@@ -51,6 +51,7 @@ class EvalRetriever:
     error: Exception | None = None
     hits: dict[str, list[Hit]] = {}
     max_distance: float | None = None
+    search_error: Exception | None = None
 
     def __init__(
         self, index_dir: Path, embedder: Any, *, max_distance: float | None = None
@@ -68,6 +69,8 @@ class EvalRetriever:
         self, query: str, *, per_source: int = 4, sources: Sequence[Source] | None = None
     ) -> list[Hit]:
         EvalRetriever.calls.append({"query": query, "per_source": per_source, "sources": sources})
+        if EvalRetriever.search_error is not None:
+            raise EvalRetriever.search_error
         hits = EvalRetriever.hits.get(query, _hits(CHAIN, POT))
         return [h for h in hits if sources is None or h.chunk.source in sources]
 
@@ -82,6 +85,7 @@ def retriever(
     EvalRetriever.built = 0
     EvalRetriever.error = None
     EvalRetriever.max_distance = None
+    EvalRetriever.search_error = None
     EvalRetriever.hits = {
         "Can I activate a Trap the turn I Set it?": _hits(TRAP, CHAIN, POT),
         "Can Ash negate a search?": _hits(POT, ASH),
@@ -372,3 +376,11 @@ def test_eval_max_distance_off_records_null(tmp_path: Path, retriever: type[Eval
     assert run(*args, "--out", str(out)) == 0
     assert retriever.max_distance is None
     assert json.loads(out.read_text(encoding="utf-8"))["meta"]["max_distance"] is None
+
+
+def test_eval_index_read_error_exits_1(
+    tmp_path: Path, retriever: type[EvalRetriever], capsys: pytest.CaptureFixture[str]
+) -> None:
+    retriever.search_error = IndexReadError("index changed; run `yugioh-rag index`")
+    assert run("--questions", str(write_questions(tmp_path))) == 1
+    assert "index changed" in capsys.readouterr().err

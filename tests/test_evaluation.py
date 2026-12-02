@@ -5,16 +5,21 @@ from typing import Any
 
 import pytest
 
+from yugioh_rag.answer import NO_CONTEXT_ANSWER, Answer, Answerer
 from yugioh_rag.evaluation import (
     EvalQuestion,
     GoldLabel,
+    check_answer,
+    leading_verdict,
     load_questions,
     normalize_title,
     run_eval,
+    says_not_covered,
     score_retrieval,
     validate_labels,
 )
 from yugioh_rag.ingestion.models import Chunk, Source
+from yugioh_rag.llm import Completion, LLMAuthError, LLMError, Message
 from yugioh_rag.retrieval.search import Hit
 
 TRAP = {
@@ -334,3 +339,182 @@ def test_empty_denominators_are_none() -> None:
     assert m["offtopic_hits"] == 0.0
     m2 = run_eval(QUESTIONS[2:3], FakeSearcher(SEARCH.hits)).metrics()
     assert m2["offtopic_hits"] is None
+
+
+# --- answer checks ---
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Yes, but only if a card or effect allows it [1].", "yes"),
+        ("yes.", "yes"),
+        ("**No.** You must wait a turn [1].", "no"),
+        ("  > ## _No_, not normally.", "no"),
+        ('"No," the rulebook says.', "no"),
+        ("“Yes” [2]", "yes"),
+        ("You cannot activate it the turn it is Set.", "no"),
+        ("You can't, unless a card allows it.", "no"),
+        ("It cannot be activated yet.", "no"),
+        ("You can activate it in the Battle Phase.", None),
+        ("You.", None),
+        ("Cannot. It must stay Set until your next turn.", "no"),
+        ("Can't: a Trap must be Set first.", "no"),
+        ("Can’t do that.", "no"),
+        ("Not unless a card says so.", "no"),
+        ("Nobody knows.", None),
+        ("Yesterday's ruling...", None),
+        ("It depends on the card.", None),
+        ("", None),
+        ("***", None),
+    ],
+)
+def test_leading_verdict(text: str, expected: str | None) -> None:
+    assert leading_verdict(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        NO_CONTEXT_ANSWER,
+        "The sources do not cover pizza toppings.",
+        "The rules and rulings found DON'T COVER this.",
+        "This is not covered by the provided sources.",
+        "There are no relevant rules here.",
+        "That is not mentioned in the sources.",
+        "It is not found in the rules.",
+        "The source does not cover it.",
+    ],
+)
+def test_says_not_covered(text: str) -> None:
+    assert says_not_covered(text)
+
+
+@pytest.mark.parametrize("text", ["Pepperoni is the best [1].", "Chess is not a card game.", "No."])
+def test_says_not_covered_false(text: str) -> None:
+    assert not says_not_covered(text)
+
+
+TRAP_HITS = [hit("card_text", "Pot of Greed"), hit("rulebook", "Trap Cards")]
+
+
+def answer(text: str, hits: list[Hit], cited: list[int], invalid: list[int] = []) -> Answer:  # noqa: B006
+    return Answer("q?", text, hits, cited, invalid, Completion(text, "deepseek-flash", 1, 1))
+
+
+def test_check_answer_cites_expected_and_verdict() -> None:
+    question = EvalQuestion("t", "q?", (GoldLabel("rulebook", "Trap Cards"),), "no")
+    check = check_answer(question, answer("No, wait a turn [2].", TRAP_HITS, [2]))
+    assert check.cites_expected is True
+    assert check.no_invalid_citations is True
+    assert check.says_not_covered is None
+    assert check.verdict == "no"
+    assert check.verdict_ok is True
+    assert check.error is None
+    assert check.model == "deepseek-flash"
+    assert check.answer_text == "No, wait a turn [2]."
+
+
+def test_check_answer_cites_only_irrelevant_source_and_wrong_verdict() -> None:
+    question = EvalQuestion("t", "q?", (GoldLabel("rulebook", "Trap Cards"),), "no")
+    check = check_answer(question, answer("Yes, but only if [1] [9].", TRAP_HITS, [1], [9]))
+    assert check.cites_expected is False
+    assert check.no_invalid_citations is False
+    assert check.verdict == "yes"
+    assert check.verdict_ok is False
+
+
+def test_check_answer_without_verdict_label() -> None:
+    question = EvalQuestion("t", "q?", (GoldLabel("rulebook", "Trap Cards"),))
+    check = check_answer(question, answer("Yes [2].", TRAP_HITS, [2]))
+    assert check.verdict == "yes"
+    assert check.verdict_ok is None
+
+
+def test_check_answer_off_topic() -> None:
+    question = EvalQuestion("pizza", "q?", ())
+    check = check_answer(question, answer("The sources do not cover that.", TRAP_HITS, []))
+    assert check.cites_expected is None
+    assert check.says_not_covered is True
+
+
+def test_check_answer_no_context_answer_has_no_model() -> None:
+    question = EvalQuestion("pizza", "q?", ())
+    check = check_answer(question, Answer("q?", NO_CONTEXT_ANSWER, [], [], [], None))
+    assert check.says_not_covered is True
+    assert check.model is None
+
+
+class FakeProvider:
+    name = "fake"
+    model = "fake-model"
+
+    def __init__(self, replies: dict[str, str | Exception]) -> None:
+        self.replies = replies
+        self.calls = 0
+
+    def complete(self, messages: Sequence[Message], *, max_tokens: int = 1024) -> Completion:
+        self.calls += 1
+        question = messages[-1].content.rsplit("Question: ", 1)[1]
+        reply = self.replies[question]
+        if isinstance(reply, Exception):
+            raise reply
+        return Completion(reply, "fake-reported", 10, 5)
+
+
+def test_run_eval_with_answerer_checks_answers_and_continues_after_error() -> None:
+    provider = FakeProvider(
+        {
+            "a?": "Yes [2].",  # cites Trap Cards
+            "b?": LLMError("timeout"),
+            "c?": "No [1] [7].",  # cites Chain (irrelevant) plus an invalid citation
+            "d?": "The sources do not cover that.",
+        }
+    )
+    questions = [
+        EvalQuestion("a", "a?", QUESTIONS[0].expected, "yes"),
+        QUESTIONS[1],
+        EvalQuestion("c", "c?", QUESTIONS[2].expected, "yes"),
+        QUESTIONS[3],
+    ]
+    answerer = Answerer(SEARCH, provider, per_source=2)
+    report = run_eval(questions, SEARCH, per_source=2, answerer=answerer)
+    assert provider.calls == 4
+    assert [a.question_id for a in report.answers] == ["a", "b", "c", "d"]
+    failed = report.answers[1]
+    assert failed.error == "timeout"
+    assert failed.model is None
+    assert failed.cites_expected is None
+    assert failed.verdict_ok is None
+    m = report.metrics()
+    assert m["cites_expected"] == 0.5  # a yes, c no; b errored
+    assert m["invalid_citations"] == pytest.approx(1 / 3)  # c out of a, c, d
+    assert m["not_covered"] == 1.0
+    assert m["verdict_ok"] == 0.5  # a ok, c wrong
+    assert m["answer_errors"] == 1
+
+
+def test_run_eval_answer_metrics_none_when_no_qualifying_answers() -> None:
+    provider = FakeProvider({"d?": LLMError("boom")})
+    report = run_eval([QUESTIONS[3]], SEARCH, answerer=Answerer(SEARCH, provider))
+    m = report.metrics()
+    assert m["cites_expected"] is None
+    assert m["invalid_citations"] is None
+    assert m["not_covered"] is None
+    assert m["verdict_ok"] is None
+    assert m["answer_errors"] == 1
+
+
+def test_run_eval_auth_error_propagates() -> None:
+    provider = FakeProvider({"a?": LLMAuthError("401"), "b?": "Yes [1]."})
+    with pytest.raises(LLMAuthError):
+        run_eval(QUESTIONS[:2], SEARCH, answerer=Answerer(SEARCH, provider))
+    assert provider.calls == 1
+
+
+def test_run_eval_does_not_answer_skipped_questions() -> None:
+    provider = FakeProvider({"a?": "Yes [1].", "c?": "No.", "d?": "Not covered."})
+    answerer = Answerer(SEARCH, provider, sources=["rulebook"])
+    report = run_eval(QUESTIONS, SEARCH, sources=["rulebook"], answerer=answerer)
+    assert report.skipped == ["b"]
+    assert [a.question_id for a in report.answers] == ["a", "c", "d"]

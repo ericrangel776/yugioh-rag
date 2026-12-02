@@ -11,8 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, cast
 
-from yugioh_rag.answer import Searcher
+from yugioh_rag.answer import NO_CONTEXT_ANSWER, Answer, Answerer, Searcher
 from yugioh_rag.ingestion.models import SOURCES, Chunk, Source
+from yugioh_rag.llm import LLMAuthError, LLMError
 from yugioh_rag.retrieval.search import Hit
 
 Verdict = Literal["yes", "no"]
@@ -22,6 +23,16 @@ _ID_RE = re.compile(r"[a-z0-9-]+")
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _KEYS = frozenset({"id", "question", "expected", "verdict", "notes"})
 _LABEL_KEYS = frozenset({"source", "title"})
+# Markdown marks, ASCII and curly quotes, and whitespace that may open an answer.
+_LEADING_JUNK = "*_#>\"'`“”‘’ \t\r\n"
+_FIRST_WORD_RE = re.compile(r"[a-z0-9']+")
+_NO_WORDS = frozenset({"no", "not", "cannot", "can't"})
+_SUBJECTS = frozenset({"you", "it", "they", "we", "i"})
+_NOT_COVERED_RE = re.compile(
+    r"do(es)? not cover|don't cover|not covered|no relevant"
+    r"|not (found|mentioned) in the (sources|rules)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -203,6 +214,53 @@ class AnswerCheck:
     model: str | None  # model the API reported
 
 
+def leading_verdict(text: str) -> Verdict | None:
+    """The yes/no the answer opens with, after stripping whitespace, Markdown, and quotes."""
+    body = text.lstrip(_LEADING_JUNK).replace("’", "'")
+    words = _FIRST_WORD_RE.findall(body.lower())[:2]
+    if not words:
+        return None
+    # "You cannot..." states a verdict too: skip one leading subject pronoun.
+    if words[0] in _SUBJECTS and len(words) > 1:
+        words = words[1:]
+    word = words[0]
+    if word == "yes":
+        return "yes"
+    if word in _NO_WORDS:
+        return "no"
+    return None
+
+
+def says_not_covered(text: str) -> bool:
+    return text.strip() == NO_CONTEXT_ANSWER or _NOT_COVERED_RE.search(text) is not None
+
+
+def check_answer(question: EvalQuestion, answer: Answer) -> AnswerCheck:
+    wanted = {(label.source, normalize_title(label.title)) for label in question.expected}
+    cites: bool | None = None
+    if not question.off_topic:
+        cites = any(
+            (hit.chunk.source, normalize_title(hit.chunk.title)) in wanted
+            for hit in (answer.sources[n - 1] for n in answer.cited)
+        )
+    verdict = leading_verdict(answer.text)
+    return AnswerCheck(
+        question_id=question.id,
+        answer_text=answer.text,
+        cites_expected=cites,
+        no_invalid_citations=not answer.invalid_citations,
+        says_not_covered=says_not_covered(answer.text) if question.off_topic else None,
+        verdict=verdict,
+        verdict_ok=None if question.verdict is None else verdict == question.verdict,
+        error=None,
+        model=answer.completion.model if answer.completion is not None else None,
+    )
+
+
+def _failed_check(question: EvalQuestion, error: LLMError) -> AnswerCheck:
+    return AnswerCheck(question.id, "", None, False, None, None, None, str(error), None)
+
+
 # --- report ---
 
 
@@ -282,10 +340,16 @@ def run_eval(
     *,
     per_source: int = 4,
     sources: Sequence[Source] | None = None,
+    answerer: Answerer | None = None,
 ) -> EvalReport:
-    """Search each question and score the hits against its labels."""
+    """Search each question and score the hits; with an answerer, also check its answers.
+
+    LLMAuthError propagates (every later call would fail too); any other LLMError is
+    recorded on that question's AnswerCheck and the run continues.
+    """
     searched = [cast(Source, s) for s in SOURCES if sources is None or s in sources]
     results: list[RetrievalResult] = []
+    answers: list[AnswerCheck] = []
     skipped: list[str] = []
     for question in questions:
         labels = tuple(lb for lb in question.expected if lb.source in searched)
@@ -295,4 +359,13 @@ def run_eval(
         scoped = EvalQuestion(question.id, question.question, labels, question.verdict)
         hits = searcher.search(question.question, per_source=per_source, sources=sources)
         results.append(score_retrieval(scoped, hits))
-    return EvalReport(per_source, searched, results, [], skipped)
+        if answerer is not None:
+            try:
+                answer = answerer.answer(question.question)
+            except LLMAuthError:
+                raise
+            except LLMError as exc:
+                answers.append(_failed_check(scoped, exc))
+                continue
+            answers.append(check_answer(scoped, answer))
+    return EvalReport(per_source, searched, results, answers, skipped)

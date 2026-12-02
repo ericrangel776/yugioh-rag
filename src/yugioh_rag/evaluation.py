@@ -26,8 +26,13 @@ _LABEL_KEYS = frozenset({"source", "title"})
 # Markdown marks, ASCII and curly quotes, and whitespace that may open an answer.
 _LEADING_JUNK = "*_#>\"'`“”‘’ \t\r\n"
 _FIRST_WORD_RE = re.compile(r"[a-z0-9']+")
-_NO_WORDS = frozenset({"no", "not", "cannot", "can't"})
-_SUBJECTS = frozenset({"you", "it", "they", "we", "i"})
+_NO_WORDS = frozenset(
+    {"no", "not", "cannot", "can't", "don't", "doesn't", "isn't", "aren't", "won't"}
+)
+_SUBJECTS = frozenset({"you", "it", "they", "we", "i", "it's"})  # "it's" = subject + "is"
+_AUXILIARIES = frozenset({"do", "does", "is", "are", "will"})  # "It does not..." -> "not"
+# Openings that come before the verdict: citation markers ("[1]", "[1, 3]:") and "Answer:".
+_LEADING_PREFIX_RE = re.compile(r"\[[\d,\s]+\][\s:,.]*|answer\s*:\s*", re.IGNORECASE)
 _NOT_COVERED_RE = re.compile(
     r"do(es)? not cover|don't cover|not covered|no relevant"
     r"|not (found|mentioned) in the (sources|rules)",
@@ -217,13 +222,18 @@ class AnswerCheck:
 
 def leading_verdict(text: str) -> Verdict | None:
     """The yes/no the answer opens with, after stripping whitespace, Markdown, and quotes."""
-    body = text.lstrip(_LEADING_JUNK).replace("’", "'")
-    words = _FIRST_WORD_RE.findall(body.lower())[:2]
+    body = text.replace("’", "'").lstrip(_LEADING_JUNK)
+    while match := _LEADING_PREFIX_RE.match(body):
+        body = body[match.end() :].lstrip(_LEADING_JUNK)
+    words = _FIRST_WORD_RE.findall(body.lower())[:3]
+    # "You cannot..." / "It does not..." state a verdict too: skip one leading subject
+    # pronoun, then one auxiliary verb.
+    if words and words[0] in _SUBJECTS:
+        words = words[1:]
+    if words and words[0] in _AUXILIARIES:
+        words = words[1:]
     if not words:
         return None
-    # "You cannot..." states a verdict too: skip one leading subject pronoun.
-    if words[0] in _SUBJECTS and len(words) > 1:
-        words = words[1:]
     word = words[0]
     if word == "yes":
         return "yes"

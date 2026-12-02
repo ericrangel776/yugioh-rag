@@ -14,7 +14,7 @@ from typing import Literal, cast
 from yugioh_rag.answer import NO_CONTEXT_ANSWER, Answer, Answerer, Searcher
 from yugioh_rag.ingestion.models import SOURCES, Chunk, Source
 from yugioh_rag.llm import LLMAuthError, LLMError
-from yugioh_rag.retrieval.search import Hit
+from yugioh_rag.retrieval.search import DEFAULT_PER_SOURCE, Hit
 
 Verdict = Literal["yes", "no"]
 Metrics = dict[str, float | int | None]
@@ -330,7 +330,7 @@ def _ranking_metrics(results: Sequence[RetrievalResult], source: Source | None) 
 
 @dataclass(frozen=True)
 class EvalReport:
-    per_source: int
+    per_source: int | None  # None: DEFAULT_PER_SOURCE
     sources: list[Source]  # the sources searched
     retrieval: list[RetrievalResult]
     answers: list[AnswerCheck] = field(default_factory=list)  # empty unless --answers
@@ -368,7 +368,7 @@ def run_eval(
     questions: Sequence[EvalQuestion],
     searcher: Searcher,
     *,
-    per_source: int = 4,
+    per_source: int | None = None,
     sources: Sequence[Source] | None = None,
     answerer: Answerer | None = None,
 ) -> EvalReport:
@@ -466,12 +466,19 @@ def _answer_failures(check: AnswerCheck) -> list[str]:
     return failures
 
 
+def _k_label(report: EvalReport) -> str:
+    """`k=4 per source` for a fixed k, else the per-source defaults of the searched sources."""
+    if report.per_source is not None:
+        return f"k={report.per_source} per source"
+    return "k=" + ", ".join(f"{s} {DEFAULT_PER_SOURCE[s]}" for s in report.sources)
+
+
 def format_report(report: EvalReport, *, verbose: bool = False) -> str:
     """Plain-ASCII summary table, then misses, answer failures, and skipped questions."""
     m = report.metrics()
     lines = [
         f"Eval: {m['questions']} questions ({m['on_topic']} on-topic, {m['off_topic']} "
-        f"off-topic), k={report.per_source} per source, sources: {', '.join(report.sources)}",
+        f"off-topic), {_k_label(report)}, sources: {', '.join(report.sources)}",
         "",
         _row("overall", m, ["hit_rate", "recall", "mrr", "noise", "offtopic_hits"]),
     ]

@@ -71,7 +71,7 @@ class FakeRetriever:
         self.index_dir = index_dir
 
     def search(
-        self, query: str, *, per_source: int = 4, sources: Sequence[str] | None = None
+        self, query: str, *, per_source: int | None = None, sources: Sequence[str] | None = None
     ) -> list[Hit]:
         FakeRetriever.calls.append({"query": query, "per_source": per_source, "sources": sources})
         if FakeRetriever.search_error is not None:
@@ -210,7 +210,7 @@ def test_search_output_format(
     assert lines[2] == "2. [card_text] Pot of Greed  rrf 0.0164  vec #1  bm25 -  dist -"
     assert lines[3] == "   Draw 2 cards."
     assert lines[4] == "   https://example.test/pot"
-    assert fake_retriever.calls == [{"query": "chain links", "per_source": 4, "sources": None}]
+    assert fake_retriever.calls == [{"query": "chain links", "per_source": None, "sources": None}]
 
 
 def test_search_full_prints_whole_text(

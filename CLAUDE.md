@@ -23,14 +23,17 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - Evaluate (retrieval metrics offline; `--answers` also checks real LLM answers, needs `LLM_API_KEY`):
   `uv run yugioh-rag eval [--questions PATH] [--k N] [--source S]... [--max-distance X] [--no-name-match] [--answers] [--out FILE] [--verbose]`
   (questions default `eval/questions.jsonl`; put `--out` files in `eval/runs/`, which is gitignored)
+- `--k` (search/ask/chat/eval) defaults to 5 rulebook hits and 4 per card source; `--k N` sets N
+  for every source.
 
 ## Stack
 - Python >=3.12, uv for packages and environments, pytest, ruff, mypy (strict).
 - Retrieval: Chroma (local index in `data/index/`, gitignored), fastembed embeddings
   (`BAAI/bge-small-en-v1.5` by default, cached in `data/models/`), rank-bm25 keyword search,
-  fused with Reciprocal Rank Fusion per source; hits farther than cosine distance 0.30 from the
-  query are dropped (`YUGIOH_RAG_MAX_DISTANCE` / `--max-distance`, `off` disables). Cards named
-  exactly in the question replace the other card_text/card_rulings hits and skip the cutoff
+  fused with Reciprocal Rank Fusion per source. Hits per source default to rulebook 5,
+  card_text 4, card_rulings 4 (`DEFAULT_PER_SOURCE`); `--k N` sets N for every source. Hits
+  farther than cosine distance 0.30 from the query are dropped (`YUGIOH_RAG_MAX_DISTANCE` /
+  `--max-distance`, `off` disables). Cards named exactly in the question replace the other card_text/card_rulings hits and skip the cutoff
   (`retrieval/card_names.py`; `--no-name-match` disables).
 - LLM provider: DeepSeek via the `openai` SDK, behind `llm.LLMProvider`. Config and keys come
   from env vars or `./.env` (see `.env.example`).

@@ -3,9 +3,15 @@ from pathlib import Path
 import pytest
 
 from tests.retrieval.conftest import FakeEmbedder
-from yugioh_rag.ingestion.models import Chunk
+from yugioh_rag.ingestion.models import SOURCES, Chunk
 from yugioh_rag.retrieval.index import COLLECTION, IndexNotFoundError, build_index, open_client
-from yugioh_rag.retrieval.search import Hit, IndexMismatchError, IndexReadError, Retriever
+from yugioh_rag.retrieval.search import (
+    DEFAULT_PER_SOURCE,
+    Hit,
+    IndexMismatchError,
+    IndexReadError,
+    Retriever,
+)
 
 FIXTURE = [
     Chunk("rb-chain", "rulebook", "Chain Links", "Each card effect activated forms a Chain Link."),
@@ -42,6 +48,29 @@ def test_per_source_quota(retriever: Retriever) -> None:
     assert by_source.count("card_rulings") == 2
 
 
+def test_default_per_source_constant() -> None:
+    assert DEFAULT_PER_SOURCE == {"rulebook": 5, "card_text": 4, "card_rulings": 4}
+
+
+def test_default_per_source_covers_every_source() -> None:
+    assert set(DEFAULT_PER_SOURCE) == set(SOURCES)
+
+
+def test_default_gives_five_rulebook_and_four_card_hits(retriever: Retriever) -> None:
+    # Fixture: 5 rulebook, 5 card_text, 2 card_rulings chunks; no distance cutoff.
+    by_source = [h.chunk.source for h in retriever.search("draw cards chain damage")]
+    assert by_source.count("rulebook") == 5
+    assert by_source.count("card_text") == 4
+    assert by_source.count("card_rulings") == 2
+
+
+def test_int_per_source_applies_to_every_source(retriever: Retriever) -> None:
+    by_source = [h.chunk.source for h in retriever.search("draw cards chain damage", per_source=3)]
+    assert by_source.count("rulebook") == 3
+    assert by_source.count("card_text") == 3
+    assert by_source.count("card_rulings") == 2
+
+
 def test_source_with_fewer_chunks_returns_what_exists(retriever: Retriever) -> None:
     hits = retriever.search("Lacooda", per_source=10, sources=["card_rulings"])
     assert {h.chunk.id for h in hits} == {"cr-hump", "cr-ash"}
@@ -67,7 +96,9 @@ def test_results_sorted_by_score_with_deterministic_ties(retriever: Retriever) -
     hits = retriever.search("draw 3 cards", per_source=4)
     keys = [(-h.score, h.chunk.id) for h in hits]
     assert keys == sorted(keys)
-    assert [h.chunk.id for h in hits] == [h.chunk.id for h in retriever.search("draw 3 cards")]
+    assert [h.chunk.id for h in hits] == [
+        h.chunk.id for h in retriever.search("draw 3 cards", per_source=4)
+    ]
 
 
 def test_hit_score_is_rrf_of_its_ranks(retriever: Retriever) -> None:

@@ -97,7 +97,7 @@ def test_ask_prints_answer_sources_and_footer(
     ]
     assert captured.err == ""
     assert fake_retriever.calls == [
-        {"query": "What is a chain link?", "per_source": 4, "sources": None}
+        {"query": "What is a chain link?", "per_source": None, "sources": None}
     ]
     assert "Question: What is a chain link?" in provider.calls[0][1].content
 

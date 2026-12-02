@@ -177,11 +177,12 @@ class Retriever:
             distance.update(
                 self._distances_from_embeddings(query_vec, [i for i in top if i not in distance])
             )
-            missing = [i for i in top if i not in distance]
-            if missing:
+            # Deleted chunks have no distance; added ones are unknown to this Retriever.
+            changed = [i for i in top if i not in distance or i not in self._by_id]
+            if changed:
                 raise IndexReadError(
-                    f"chunks {missing} are no longer in the index (it changed after loading); "
-                    "run `yugioh-rag index` and start again"
+                    f"chunks {changed} were added to or removed from the index after it was "
+                    "loaded; run `yugioh-rag index` and start again"
                 )
             limit = self._max_distance
             hits.extend(

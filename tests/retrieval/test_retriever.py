@@ -220,3 +220,19 @@ def test_chunk_missing_from_index_raises_index_read_error(
     open_client(index_dir).get_collection(COLLECTION).delete(ids=["ct-raigeki"])
     with pytest.raises(IndexReadError, match="yugioh-rag index"):
         retriever.search("Raigeki", sources=["card_text"])
+
+
+def test_chunk_added_to_index_after_loading_raises_index_read_error(
+    index_dir: Path, embedder: FakeEmbedder
+) -> None:
+    retriever = Retriever(index_dir, embedder)
+    query = "brand new ruling"
+    # The index changes after loading: a new chunk is now the nearest vector match.
+    open_client(index_dir).get_collection(COLLECTION).add(
+        ids=["cr-new"],
+        embeddings=[FakeEmbedder().embed_query(query)],
+        documents=[query],
+        metadatas=[{"source": "card_rulings", "title": "New", "text_hash": "x"}],
+    )
+    with pytest.raises(IndexReadError, match="yugioh-rag index"):
+        retriever.search(query, sources=["card_rulings"])

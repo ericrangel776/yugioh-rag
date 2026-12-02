@@ -60,9 +60,9 @@ def retriever_count(
     """Counts Retriever constructions (wraps the FakeRetriever class)."""
     count = [0]
 
-    def make(index_dir: Path, embedder: Any) -> FakeRetriever:
+    def make(index_dir: Path, embedder: Any, **kwargs: Any) -> FakeRetriever:
         count[0] += 1
-        return fake_retriever(index_dir, embedder)
+        return fake_retriever(index_dir, embedder, **kwargs)
 
     monkeypatch.setattr(cli, "Retriever", make)
     return count
@@ -376,3 +376,47 @@ def test_chat_config_error_exits_1_before_loading_index(
     assert cli.main(["chat"]) == 1
     assert "LLM_API_KEY is not set" in capsys.readouterr().err
     assert retriever_count == [0]
+
+
+# --- max distance ---
+
+
+def test_ask_max_distance_flag_reaches_retriever(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+) -> None:
+    assert cli.main(["ask", "What is a chain link?", "--max-distance", "0.2"]) == 0
+    assert fake_retriever.max_distances == [0.2]
+
+
+def test_ask_max_distance_defaults_to_setting(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+) -> None:
+    assert cli.main(["ask", "What is a chain link?"]) == 0
+    assert fake_retriever.max_distances == [0.3]
+
+
+def test_ask_bad_max_distance_exits_1_without_llm_or_index(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["ask", "q", "--max-distance", "0"]) == 1
+    assert "--max-distance must be a number > 0 or 'off', got '0'" in capsys.readouterr().err
+    assert fake_retriever.max_distances == []
+    assert provider.calls == []
+
+
+def test_chat_max_distance_off_reaches_retriever(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("builtins.input", lambda prompt="": "exit")
+    assert cli.main(["chat", "--max-distance", "off"]) == 0
+    assert fake_retriever.max_distances == [None]

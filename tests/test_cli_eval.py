@@ -50,9 +50,13 @@ class EvalRetriever:
     built = 0
     error: Exception | None = None
     hits: dict[str, list[Hit]] = {}
+    max_distance: float | None = None
 
-    def __init__(self, index_dir: Path, embedder: Any) -> None:
+    def __init__(
+        self, index_dir: Path, embedder: Any, *, max_distance: float | None = None
+    ) -> None:
         EvalRetriever.built += 1
+        EvalRetriever.max_distance = max_distance
         if EvalRetriever.error is not None:
             raise EvalRetriever.error
 
@@ -77,6 +81,7 @@ def retriever(
     EvalRetriever.calls = []
     EvalRetriever.built = 0
     EvalRetriever.error = None
+    EvalRetriever.max_distance = None
     EvalRetriever.hits = {
         "Can I activate a Trap the turn I Set it?": _hits(TRAP, CHAIN, POT),
         "Can Ash negate a search?": _hits(POT, ASH),
@@ -204,6 +209,7 @@ def test_eval_out_writes_json_with_meta(
     assert meta["per_source"] == 4
     assert meta["sources"] == ["rulebook", "card_text", "card_rulings"]
     assert meta["embed_model"] == "BAAI/bge-small-en-v1.5"
+    assert meta["max_distance"] == 0.3
     assert meta["llm_provider"] == "deepseek"
     assert meta["llm_model_requested"] == "deepseek-chat"
     assert meta["llm_models_reported"] == []
@@ -348,3 +354,21 @@ def test_git_commit_returns_short_hash(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(subprocess, "run", ok)
     assert cli._git_commit() == "abc1234"
+
+
+def test_eval_max_distance_flag_reaches_retriever_and_meta(
+    tmp_path: Path, retriever: type[EvalRetriever]
+) -> None:
+    out = tmp_path / "run.json"
+    args = ["--questions", str(write_questions(tmp_path)), "--max-distance", "0.25"]
+    assert run(*args, "--out", str(out)) == 0
+    assert retriever.max_distance == 0.25
+    assert json.loads(out.read_text(encoding="utf-8"))["meta"]["max_distance"] == 0.25
+
+
+def test_eval_max_distance_off_records_null(tmp_path: Path, retriever: type[EvalRetriever]) -> None:
+    out = tmp_path / "run.json"
+    args = ["--questions", str(write_questions(tmp_path)), "--max-distance", "off"]
+    assert run(*args, "--out", str(out)) == 0
+    assert retriever.max_distance is None
+    assert json.loads(out.read_text(encoding="utf-8"))["meta"]["max_distance"] is None

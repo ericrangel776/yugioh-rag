@@ -13,6 +13,7 @@ DEFAULT_USER_AGENT = "yugioh-rag/0.1 (personal project)"
 DEFAULT_REQUEST_DELAY = 1.0
 DEFAULT_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 DEFAULT_LLM_PROVIDER = "deepseek"
+DEFAULT_MAX_DISTANCE: float | None = 0.30  # cosine distance cutoff for search hits
 ENV_FILE = Path(".env")  # module-level so tests can monkeypatch it
 
 
@@ -25,6 +26,7 @@ class Settings:
     llm_provider: str = DEFAULT_LLM_PROVIDER
     llm_api_key: str = field(default="", repr=False)  # never shown in repr/logs
     llm_model: str = ""  # "" = the provider's default model
+    max_distance: float | None = DEFAULT_MAX_DISTANCE  # None = cutoff disabled
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -71,6 +73,23 @@ def _read_float(name: str, raw: str, default: float) -> float:
     return value
 
 
+def parse_max_distance(name: str, raw: str) -> float | None:
+    """Parse a distance cutoff: blank -> default, 'off' (any case) -> None, else a number > 0."""
+    value = raw.strip()
+    if not value:
+        return DEFAULT_MAX_DISTANCE
+    if value.lower() == "off":
+        return None
+    message = f"{name} must be a number > 0 or 'off', got {raw!r}"
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise ValueError(message) from exc
+    if not number > 0:  # also rejects NaN
+        raise ValueError(message)
+    return number
+
+
 def load_settings(env_file: Path | None = None) -> Settings:
     """Build Settings from env vars, then the `.env` file (default ENV_FILE), then defaults.
 
@@ -92,4 +111,5 @@ def load_settings(env_file: Path | None = None) -> Settings:
         llm_provider=get("LLM_PROVIDER").lower() or DEFAULT_LLM_PROVIDER,
         llm_api_key=get("LLM_API_KEY"),
         llm_model=get("LLM_MODEL"),
+        max_distance=parse_max_distance("YUGIOH_RAG_MAX_DISTANCE", get("YUGIOH_RAG_MAX_DISTANCE")),
     )

@@ -433,7 +433,7 @@ def _git_commit() -> str | None:
 
 
 def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
-    """Cheapest failure first: questions file, LLM config, index, labels, then the run."""
+    """Cheapest failure first: questions file, --out path, LLM config, index, labels, run."""
     questions_path: Path = args.questions
     try:
         questions = load_questions(questions_path)
@@ -443,6 +443,12 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    out: Path | None = args.out
+    if out is not None:
+        problem = _unwritable_reason(out)
+        if problem is not None:
+            print(f"Cannot write {out}: {problem}", file=sys.stderr)
+            return 1
     provider: LLMProvider | None = None
     if args.answers:
         try:
@@ -478,7 +484,6 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
         return 1
     print(format_report(report, verbose=args.verbose))
 
-    out: Path | None = args.out
     if out is not None:
         meta = {
             "questions_file": questions_path.as_posix(),
@@ -491,11 +496,31 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
             "git_commit": _git_commit(),
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
-        out.parent.mkdir(parents=True, exist_ok=True)
         data = report_to_json(report, meta)
-        out.write_text(json.dumps(data, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(data, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
+        except OSError as exc:
+            print(f"Cannot write {out}: {exc.strerror or exc}", file=sys.stderr)
+            return 1
         print(f"Saved results to {out}")
     return 0
+
+
+def _unwritable_reason(out: Path) -> str | None:
+    """Why `out` cannot be written, or None. Checked before the (possibly paid) eval run."""
+    if out.is_dir():
+        return "it is a directory"
+    existed = out.exists()
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("a", encoding="utf-8"):  # append mode: never truncates an old result
+            pass
+    except OSError as exc:
+        return exc.strerror or str(exc)
+    if not existed:
+        out.unlink(missing_ok=True)  # a failed run must not leave an empty results file
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:

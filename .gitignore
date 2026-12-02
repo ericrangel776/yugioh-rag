@@ -27,3 +27,6 @@ data/processed/
 
 # fastembed model cache
 data/models/
+
+# Eval run outputs (eval --out)
+eval/runs/

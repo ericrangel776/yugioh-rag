@@ -14,8 +14,10 @@ SYSTEM_PROMPT = (
     "provided. Cite each claim with its source number in square brackets, e.g. [2] or [1][3]. "
     "If the sources do not contain the answer, say that the rules and rulings found do not "
     "cover it; do not answer from memory. Card text says what a card does, rulings explain how "
-    "it resolves, and the rulebook covers general mechanics. Give the direct answer first, then "
-    "a short explanation."
+    "it resolves, and the rulebook covers general mechanics. For a yes/no question, begin with "
+    "Yes or No for the general rule the sources state, even if some cards or effects are "
+    "exceptions; then give a short explanation and list any exceptions after it. For other "
+    "questions, give the direct answer first, then a short explanation."
 )
 NO_CONTEXT_ANSWER = (
     "No relevant rules, card text, or rulings were found in the index for this question."

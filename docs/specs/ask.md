@@ -162,6 +162,8 @@ class Answerer:
   > it; do not answer from memory. Card text says what a card does, rulings explain how it
   > resolves, and the rulebook covers general mechanics. Give the direct answer first, then a
   > short explanation.
+
+  The last sentence was later replaced by verdict-first wording; see `docs/specs/verdict-first.md`.
 - `format_context`: one block per hit, separated by a blank line:
   `[n] <source_label(hit)>` on the first line, then the full chunk text.
 - `build_messages` -> `[Message("system", SYSTEM_PROMPT), Message("user", f"Sources:\n\n{context}\n\nQuestion: {question}")]`.

@@ -384,3 +384,46 @@ def test_eval_index_read_error_exits_1(
     retriever.search_error = IndexReadError("index changed; run `yugioh-rag index`")
     assert run("--questions", str(write_questions(tmp_path))) == 1
     assert "index changed" in capsys.readouterr().err
+
+
+def test_eval_out_directory_exits_1_before_running(
+    tmp_path: Path,
+    retriever: type[EvalRetriever],
+    provider: FakeProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out_dir = tmp_path / "runs"
+    out_dir.mkdir()
+    args = ["--questions", str(write_questions(tmp_path)), "--answers", "--out", str(out_dir)]
+    assert run(*args) == 1
+    assert f"Cannot write {out_dir}" in capsys.readouterr().err
+    assert retriever.built == 0
+    assert provider.calls == 0
+
+
+def test_eval_out_check_leaves_no_empty_file(
+    tmp_path: Path, retriever: type[EvalRetriever], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "run.json"
+    retriever.error = IndexNotFoundError("no index")  # fail after the --out check
+    assert run("--questions", str(write_questions(tmp_path)), "--out", str(out)) == 1
+    assert not out.exists()
+
+
+def test_eval_out_write_failure_exits_1_without_traceback(
+    tmp_path: Path,
+    retriever: type[EvalRetriever],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "run.json"
+    questions = write_questions(tmp_path)  # before write_text is broken below
+
+    def locked(self: Path, *args: Any, **kwargs: Any) -> int:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "write_text", locked)
+    assert run("--questions", str(questions), "--out", str(out)) == 1
+    captured = capsys.readouterr()
+    assert captured.out.startswith("Eval: 3 questions")  # the report still printed
+    assert f"Cannot write {out}: Permission denied" in captured.err

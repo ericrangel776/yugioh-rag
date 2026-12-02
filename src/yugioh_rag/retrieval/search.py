@@ -2,7 +2,7 @@
 
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,6 +17,10 @@ _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 # Sources whose chunk titles are card names (card-name matching applies to these).
 NAMED_SOURCES: tuple[Source, ...] = ("card_text", "card_rulings")
+
+# Hits per source when no k is given. The rulebook gets 5 so SPELL SPEED (#5 after fusion)
+# reaches respond-to-counter-trap; see docs/specs/rulebook-k.md.
+DEFAULT_PER_SOURCE: Mapping[str, int] = {"rulebook": 5, "card_text": 4, "card_rulings": 4}
 
 # Small built-in list: common English function words that carry no rules meaning.
 # Kept short on purpose; words like "not", "if", "when", "can" matter in rulings.
@@ -174,11 +178,12 @@ class Retriever:
         return [ids[i] for i in order[: self._candidates] if float(scores[i]) > 0]
 
     def search(
-        self, query: str, *, per_source: int = 4, sources: Sequence[Source] | None = None
+        self, query: str, *, per_source: int | None = None, sources: Sequence[Source] | None = None
     ) -> list[Hit]:
+        """Top hits per source; per_source=None uses DEFAULT_PER_SOURCE, an int applies to all."""
         if not query.strip():
             raise ValueError("query must not be blank")
-        if per_source < 1:
+        if per_source is not None and per_source < 1:
             raise ValueError("per_source must be at least 1")
         wanted = [s for s in SOURCES if s in self._ids and (sources is None or s in sources)]
         if not wanted:
@@ -188,6 +193,7 @@ class Retriever:
         names = self._name_index.match(query) if self._name_index is not None else []
         hits: list[Hit] = []
         for source in wanted:
+            k = DEFAULT_PER_SOURCE[source] if per_source is None else per_source
             vector, distance = self._vector_ranking(query_vec, source)
             keyword = self._bm25_ranking(tokens, source)
             vector_rank = {item_id: r for r, item_id in enumerate(vector, start=1)}
@@ -197,9 +203,9 @@ class Retriever:
                 dict.fromkeys(i for n in names for i in self._named_ids.get((source, n), []))
             )
             if named:  # only the named cards; best fused score first, unranked ones last
-                top = sorted(named, key=lambda i: (-fused.get(i, 0.0), i))[:per_source]
+                top = sorted(named, key=lambda i: (-fused.get(i, 0.0), i))[:k]
             else:
-                top = sorted(fused, key=lambda i: (-fused[i], i))[:per_source]
+                top = sorted(fused, key=lambda i: (-fused[i], i))[:k]
             distance.update(
                 self._distances_from_embeddings(query_vec, [i for i in top if i not in distance])
             )

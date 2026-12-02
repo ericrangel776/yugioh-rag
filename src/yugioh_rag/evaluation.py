@@ -7,13 +7,16 @@ import difflib
 import json
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, cast
 
+from yugioh_rag.answer import Searcher
 from yugioh_rag.ingestion.models import SOURCES, Chunk, Source
+from yugioh_rag.retrieval.search import Hit
 
 Verdict = Literal["yes", "no"]
+Metrics = dict[str, float | int | None]
 
 _ID_RE = re.compile(r"[a-z0-9-]+")
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -138,3 +141,158 @@ def validate_labels(questions: Sequence[EvalQuestion], chunks: Sequence[Chunk]) 
             hint = f" (did you mean: {suggestions}?)" if close else ""
             errors.append(f"{question.id}: no {label.source} chunk titled '{label.title}'{hint}")
     return errors
+
+
+# --- retrieval scoring ---
+
+
+@dataclass(frozen=True)
+class RetrievalResult:
+    question_id: str
+    hits: list[tuple[Source, str, bool]]  # (source, title, relevant) in returned order
+    found: list[GoldLabel]  # expected labels matched by at least one hit
+    missing: list[GoldLabel]
+    first_relevant_rank: int | None  # 1-based in the returned list
+
+    @property
+    def off_topic(self) -> bool:
+        return not self.found and not self.missing
+
+    @property
+    def label_recall(self) -> float | None:
+        """found / expected; None when off-topic."""
+        total = len(self.found) + len(self.missing)
+        return len(self.found) / total if total else None
+
+
+def score_retrieval(question: EvalQuestion, hits: Sequence[Hit]) -> RetrievalResult:
+    """A hit is relevant when its (source, normalized title) equals any expected label."""
+    wanted = {(label.source, normalize_title(label.title)) for label in question.expected}
+    scored: list[tuple[Source, str, bool]] = []
+    matched: set[tuple[str, str]] = set()
+    first: int | None = None
+    for rank, hit in enumerate(hits, start=1):
+        key = (hit.chunk.source, normalize_title(hit.chunk.title))
+        relevant = key in wanted
+        if relevant:
+            matched.add(key)
+            if first is None:
+                first = rank
+        scored.append((hit.chunk.source, hit.chunk.title, relevant))
+    found: list[GoldLabel] = []
+    missing: list[GoldLabel] = []
+    for label in question.expected:
+        hit_it = (label.source, normalize_title(label.title)) in matched
+        (found if hit_it else missing).append(label)
+    return RetrievalResult(question.id, scored, found, missing, first)
+
+
+# --- answer checks ---
+
+
+@dataclass(frozen=True)
+class AnswerCheck:
+    question_id: str
+    answer_text: str
+    cites_expected: bool | None  # a cited source matches a label; None when off-topic
+    no_invalid_citations: bool
+    says_not_covered: bool | None  # only for off-topic questions
+    verdict: Verdict | None  # leading yes/no found in the answer
+    verdict_ok: bool | None  # None when the question has no verdict
+    error: str | None  # LLMError message; the other fields are then None/False
+    model: str | None  # model the API reported
+
+
+# --- report ---
+
+
+def _share(flags: Sequence[bool]) -> float | None:
+    return sum(flags) / len(flags) if flags else None
+
+
+def _mean(values: Sequence[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def _ranking_metrics(results: Sequence[RetrievalResult], source: Source | None) -> Metrics:
+    """hit_rate / recall / mrr / noise, optionally restricted to one source's labels and hits."""
+    hit_rate: list[bool] = []
+    recall: list[float] = []
+    reciprocal: list[float] = []
+    noise: list[bool] = []
+    for result in results:
+        hits = [h for h in result.hits if source is None or h[0] == source]
+        noise.extend(not relevant for _, _, relevant in hits)
+        found = [lb for lb in result.found if source is None or lb.source == source]
+        missing = [lb for lb in result.missing if source is None or lb.source == source]
+        if not found and not missing:
+            continue  # off-topic, or no label of this source
+        rank = next((i for i, h in enumerate(hits, start=1) if h[2]), None)
+        hit_rate.append(rank is not None)
+        recall.append(len(found) / (len(found) + len(missing)))
+        reciprocal.append(1 / rank if rank is not None else 0.0)
+    return {
+        "questions": len(hit_rate),
+        "hit_rate": _share(hit_rate),
+        "recall": _mean(recall),
+        "mrr": _mean(reciprocal),
+        "noise": _share(noise),
+    }
+
+
+@dataclass(frozen=True)
+class EvalReport:
+    per_source: int
+    sources: list[Source]  # the sources searched
+    retrieval: list[RetrievalResult]
+    answers: list[AnswerCheck] = field(default_factory=list)  # empty unless --answers
+    skipped: list[str] = field(default_factory=list)  # ids with no labels left after --source
+
+    def metrics(self) -> Metrics:
+        """Overall metrics. Answer metrics only appear when answers were checked."""
+        on_topic = [r for r in self.retrieval if not r.off_topic]
+        off_topic = [r for r in self.retrieval if r.off_topic]
+        out = _ranking_metrics(self.retrieval, None)
+        out["questions"] = len(self.retrieval)
+        out["on_topic"] = len(on_topic)
+        out["off_topic"] = len(off_topic)
+        out["offtopic_hits"] = _mean([float(len(r.hits)) for r in off_topic])
+        if self.answers:
+            ok = [a for a in self.answers if a.error is None]
+            out["cites_expected"] = _share(
+                [a.cites_expected for a in ok if a.cites_expected is not None]
+            )
+            out["invalid_citations"] = _share([not a.no_invalid_citations for a in ok])
+            out["not_covered"] = _share(
+                [a.says_not_covered for a in ok if a.says_not_covered is not None]
+            )
+            out["verdict_ok"] = _share([a.verdict_ok for a in ok if a.verdict_ok is not None])
+            out["answer_errors"] = len(self.answers) - len(ok)
+        return out
+
+    def source_metrics(self) -> dict[Source, Metrics]:
+        """Per searched source: hit_rate/recall/mrr over questions with a label of that
+        source (MRR ranks within that source's hits), noise over that source's hits."""
+        return {source: _ranking_metrics(self.retrieval, source) for source in self.sources}
+
+
+def run_eval(
+    questions: Sequence[EvalQuestion],
+    searcher: Searcher,
+    *,
+    per_source: int = 4,
+    sources: Sequence[Source] | None = None,
+) -> EvalReport:
+    """Search each question and score the hits against its labels."""
+    searched = [cast(Source, s) for s in SOURCES if sources is None or s in sources]
+    results: list[RetrievalResult] = []
+    skipped: list[str] = []
+    for question in questions:
+        labels = tuple(lb for lb in question.expected if lb.source in searched)
+        if question.expected and not labels:
+            skipped.append(question.id)
+            continue
+        scoped = EvalQuestion(question.id, question.question, labels, question.verdict)
+        hits = searcher.search(question.question, per_source=per_source, sources=sources)
+        results.append(score_retrieval(scoped, hits))
+    return EvalReport(per_source, searched, results, [], skipped)

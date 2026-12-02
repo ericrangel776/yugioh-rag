@@ -1,4 +1,5 @@
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -9,9 +10,12 @@ from yugioh_rag.evaluation import (
     GoldLabel,
     load_questions,
     normalize_title,
+    run_eval,
+    score_retrieval,
     validate_labels,
 )
-from yugioh_rag.ingestion.models import Chunk
+from yugioh_rag.ingestion.models import Chunk, Source
+from yugioh_rag.retrieval.search import Hit
 
 TRAP = {
     "id": "trap-set-same-turn",
@@ -169,3 +173,164 @@ def test_validate_labels_reports_every_bad_label_with_close_matches() -> None:
         "b: no rulebook chunk titled 'Xyzzy'",
         "c: no card_rulings chunk titled 'Pot of Greed'",
     ]
+
+
+# --- retrieval scoring ---
+
+
+def hit(source: Source, title: str, score: float = 0.01) -> Hit:
+    return Hit(Chunk(f"{source}-{title}", source, title, "..."), score, 1, None)
+
+
+class FakeSearcher:
+    """Returns canned hits per question text, filtered by `sources` like the Retriever."""
+
+    def __init__(self, hits: dict[str, list[Hit]]) -> None:
+        self.hits = hits
+        self.calls: list[dict[str, Any]] = []
+
+    def search(
+        self, query: str, *, per_source: int = 4, sources: Sequence[Source] | None = None
+    ) -> list[Hit]:
+        self.calls.append({"query": query, "per_source": per_source, "sources": sources})
+        return [h for h in self.hits[query] if sources is None or h.chunk.source in sources]
+
+
+def q(qid: str, *labels: tuple[Source, str]) -> EvalQuestion:
+    return EvalQuestion(qid, qid + "?", tuple(GoldLabel(s, t) for s, t in labels))
+
+
+def test_score_retrieval_marks_relevance_rank_and_recall() -> None:
+    question = q("a", ("rulebook", "Trap Cards"), ("card_rulings", "Ash Blossom"))
+    hits = [
+        hit("card_text", "Pot of Greed"),
+        hit("rulebook", "TRAP CARDS"),
+        hit("rulebook", "Trap Cards"),  # second chunk of the same section
+    ]
+    result = score_retrieval(question, hits)
+    assert result.hits == [
+        ("card_text", "Pot of Greed", False),
+        ("rulebook", "TRAP CARDS", True),
+        ("rulebook", "Trap Cards", True),
+    ]
+    assert result.found == [GoldLabel("rulebook", "Trap Cards")]
+    assert result.missing == [GoldLabel("card_rulings", "Ash Blossom")]
+    assert result.first_relevant_rank == 2
+    assert result.label_recall == 0.5
+
+
+def test_score_retrieval_same_title_other_source_is_not_relevant() -> None:
+    result = score_retrieval(q("a", ("card_text", "Raigeki")), [hit("card_rulings", "Raigeki")])
+    assert result.hits == [("card_rulings", "Raigeki", False)]
+    assert result.first_relevant_rank is None
+    assert result.label_recall == 0.0
+
+
+def test_score_retrieval_off_topic_has_no_recall() -> None:
+    result = score_retrieval(q("pizza"), [hit("rulebook", "Trap Cards")])
+    assert result.off_topic
+    assert result.label_recall is None
+    assert result.hits == [("rulebook", "Trap Cards", False)]
+
+
+QUESTIONS = [
+    # rank 2, recall 1/2
+    q("a", ("rulebook", "Trap Cards"), ("card_text", "Raigeki")),
+    # rank 1, recall 1
+    q("b", ("card_rulings", "Ash Blossom")),
+    # no relevant hit
+    q("c", ("rulebook", "Damage Step")),
+    # off-topic
+    q("d"),
+]
+SEARCH = FakeSearcher(
+    {
+        "a?": [hit("card_text", "Pot of Greed"), hit("rulebook", "Trap Cards")],
+        "b?": [hit("card_rulings", "Ash Blossom"), hit("rulebook", "Chain")],
+        "c?": [hit("rulebook", "Chain")],
+        "d?": [
+            hit("rulebook", "Chain"),
+            hit("card_text", "Pot of Greed"),
+            hit("card_rulings", "X"),
+        ],
+    }
+)
+
+
+def test_run_eval_overall_metrics() -> None:
+    report = run_eval(QUESTIONS, SEARCH, per_source=2)
+    assert report.per_source == 2
+    assert report.sources == ["rulebook", "card_text", "card_rulings"]
+    assert report.skipped == []
+    assert report.answers == []
+    m = report.metrics()
+    assert m["questions"] == 4
+    assert m["on_topic"] == 3
+    assert m["off_topic"] == 1
+    assert m["hit_rate"] == pytest.approx(2 / 3)
+    assert m["recall"] == pytest.approx((0.5 + 1 + 0) / 3)
+    assert m["mrr"] == pytest.approx((1 / 2 + 1 + 0) / 3)
+    # 8 hits, 2 relevant
+    assert m["noise"] == pytest.approx(6 / 8)
+    assert m["offtopic_hits"] == 3.0
+    assert "cites_expected" not in m  # answer metrics omitted without answers
+
+
+def test_run_eval_passes_options_to_searcher() -> None:
+    searcher = FakeSearcher(SEARCH.hits)
+    run_eval(QUESTIONS[:1], searcher, per_source=7, sources=["rulebook"])
+    assert searcher.calls == [{"query": "a?", "per_source": 7, "sources": ["rulebook"]}]
+
+
+def test_source_metrics_rank_within_source() -> None:
+    sm = run_eval(QUESTIONS, SEARCH).source_metrics()
+    # rulebook: a (rank 1 among rulebook hits) and c (miss)
+    assert sm["rulebook"] == {
+        "questions": 2,
+        "hit_rate": 0.5,
+        "recall": 0.5,
+        "mrr": 0.5,
+        "noise": pytest.approx(3 / 4),
+    }
+    # card_text: only a, Raigeki missing; 2 card_text hits, none relevant
+    assert sm["card_text"] == {
+        "questions": 1,
+        "hit_rate": 0.0,
+        "recall": 0.0,
+        "mrr": 0.0,
+        "noise": 1.0,
+    }
+    # card_rulings: b at rank 1; 2 hits, 1 relevant
+    assert sm["card_rulings"] == {
+        "questions": 1,
+        "hit_rate": 1.0,
+        "recall": 1.0,
+        "mrr": 1.0,
+        "noise": 0.5,
+    }
+
+
+def test_run_eval_source_filter_drops_labels_and_skips() -> None:
+    report = run_eval(QUESTIONS, SEARCH, sources=["rulebook"])
+    assert report.sources == ["rulebook"]
+    assert report.skipped == ["b"]
+    assert [r.question_id for r in report.retrieval] == ["a", "c", "d"]
+    a = report.retrieval[0]
+    assert a.found == [GoldLabel("rulebook", "Trap Cards")]
+    assert a.missing == []  # the card_text label was dropped
+    assert a.first_relevant_rank == 1
+    assert list(report.source_metrics()) == ["rulebook"]
+    # The off-topic question is still scored, on rulebook hits only.
+    assert report.metrics()["offtopic_hits"] == 1.0
+
+
+def test_empty_denominators_are_none() -> None:
+    searcher = FakeSearcher({"d?": []})
+    m = run_eval([q("d")], searcher).metrics()
+    assert m["hit_rate"] is None
+    assert m["recall"] is None
+    assert m["mrr"] is None
+    assert m["noise"] is None
+    assert m["offtopic_hits"] == 0.0
+    m2 = run_eval(QUESTIONS[2:3], FakeSearcher(SEARCH.hits)).metrics()
+    assert m2["offtopic_hits"] is None

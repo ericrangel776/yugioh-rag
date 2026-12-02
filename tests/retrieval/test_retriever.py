@@ -5,7 +5,7 @@ import pytest
 from tests.retrieval.conftest import FakeEmbedder
 from yugioh_rag.ingestion.models import Chunk
 from yugioh_rag.retrieval.index import COLLECTION, IndexNotFoundError, build_index, open_client
-from yugioh_rag.retrieval.search import IndexMismatchError, IndexReadError, Retriever
+from yugioh_rag.retrieval.search import Hit, IndexMismatchError, IndexReadError, Retriever
 
 FIXTURE = [
     Chunk("rb-chain", "rulebook", "Chain Links", "Each card effect activated forms a Chain Link."),
@@ -236,3 +236,82 @@ def test_chunk_added_to_index_after_loading_raises_index_read_error(
     )
     with pytest.raises(IndexReadError, match="yugioh-rag index"):
         retriever.search(query, sources=["card_rulings"])
+
+
+# --- card-name matching ---
+
+NAMED = [
+    Chunk("ct-raigeki", "card_text", "Raigeki", "Destroy all monsters your opponent controls."),
+    Chunk("ct-raigeki-break", "card_text", "Raigeki Break", "Discard 1 card; destroy 1 card."),
+    Chunk("ct-anti-raigeki", "card_text", "Anti Raigeki", "Destroy all monsters you control."),
+    Chunk("ct-pot", "card_text", "Pot of Greed", "Draw 2 cards."),
+    Chunk("ct-pot-spirit", "card_text", "Spirit of the Pot of Greed", "Draw 1 more card."),
+    Chunk("cr-pot-1", "card_rulings", "Pot of Greed", "Drawing 2 cards is not a cost."),
+    Chunk("cr-pot-2", "card_rulings", "Pot of Greed", "It can be chained to."),
+    Chunk("cr-pot-3", "card_rulings", "Pot of Greed", "It is a Normal Spell."),
+    Chunk("cr-ash", "card_rulings", "Ash Blossom & Joyous Spring", "Ash negates a draw."),
+    Chunk("rb-draw", "rulebook", "Draw Phase", "Draw 1 card at the start of your turn."),
+]
+
+
+@pytest.fixture
+def named_dir(tmp_path: Path, embedder: FakeEmbedder) -> Path:
+    build_index(NAMED, embedder, tmp_path / "named")
+    return tmp_path / "named"
+
+
+def _ids(hits: list[Hit], source: str | None = None) -> list[str]:
+    return [h.chunk.id for h in hits if source is None or h.chunk.source == source]
+
+
+def test_named_card_replaces_look_alikes(named_dir: Path, embedder: FakeEmbedder) -> None:
+    query = "Which monsters does Raigeki destroy?"
+    off = Retriever(named_dir, embedder).search(query, sources=["card_text"])
+    assert "ct-raigeki-break" in _ids(off)  # look-alikes fill the slots today
+    hits = Retriever(named_dir, embedder, name_match=True).search(query, sources=["card_text"])
+    assert _ids(hits) == ["ct-raigeki"]
+    assert hits[0].name_match
+
+
+def test_named_card_bypasses_distance_cutoff(named_dir: Path, embedder: FakeEmbedder) -> None:
+    retriever = Retriever(named_dir, embedder, name_match=True, max_distance=1e-9)
+    hits = retriever.search("Which monsters does Raigeki destroy?")
+    assert _ids(hits) == ["ct-raigeki"]  # the rulebook and rulings hits are cut
+    assert hits[0].distance is not None and hits[0].distance > 1e-9
+
+
+def test_query_without_card_name_is_unchanged(named_dir: Path, embedder: FakeEmbedder) -> None:
+    query = "How many cards do I draw at the start of my turn?"
+    on = Retriever(named_dir, embedder, name_match=True).search(query)
+    off = Retriever(named_dir, embedder).search(query)
+    assert on == off
+    assert not any(h.name_match for h in on)
+
+
+def test_source_without_named_chunks_is_unchanged(named_dir: Path, embedder: FakeEmbedder) -> None:
+    query = "Does Raigeki draw a card?"  # Raigeki has card text but no rulings
+    on = Retriever(named_dir, embedder, name_match=True).search(query)
+    off = Retriever(named_dir, embedder).search(query)
+    assert _ids(on, "card_rulings") == _ids(off, "card_rulings")
+    assert _ids(on, "card_text") == ["ct-raigeki"]
+
+
+def test_named_chunks_are_capped_at_per_source(named_dir: Path, embedder: FakeEmbedder) -> None:
+    retriever = Retriever(named_dir, embedder, name_match=True)
+    hits = retriever.search("Is Pot of Greed a cost?", per_source=2, sources=["card_rulings"])
+    assert len(hits) == 2
+    assert set(_ids(hits)) <= {"cr-pot-1", "cr-pot-2", "cr-pot-3"}
+    assert all(h.name_match for h in hits)
+
+
+def test_named_hits_come_first_across_sources(named_dir: Path, embedder: FakeEmbedder) -> None:
+    hits = Retriever(named_dir, embedder, name_match=True).search("Pot of Greed draw cards")
+    flags = [h.name_match for h in hits]
+    assert flags == sorted(flags, reverse=True)
+    assert set(_ids([h for h in hits if h.name_match])) >= {"ct-pot"}
+    assert "ct-pot-spirit" not in _ids(hits)
+
+
+def test_name_match_property(named_dir: Path, embedder: FakeEmbedder) -> None:
+    assert Retriever(named_dir, embedder, name_match=True).name_match is True
+    assert Retriever(named_dir, embedder).name_match is False

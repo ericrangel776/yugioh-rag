@@ -9,10 +9,14 @@ from pathlib import Path
 from rank_bm25 import BM25Okapi
 
 from yugioh_rag.ingestion.models import SOURCES, Chunk, Source
+from yugioh_rag.retrieval.card_names import CardNameIndex, normalize_name
 from yugioh_rag.retrieval.embed import Embedder
 from yugioh_rag.retrieval.index import COLLECTION, load_indexed_chunks, open_client
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+# Sources whose chunk titles are card names (card-name matching applies to these).
+NAMED_SOURCES: tuple[Source, ...] = ("card_text", "card_rulings")
 
 # Small built-in list: common English function words that carry no rules meaning.
 # Kept short on purpose; words like "not", "if", "when", "can" matter in rulings.
@@ -60,6 +64,7 @@ class Hit:
     vector_rank: int | None  # 1-based within its source; None if not in that list
     bm25_rank: int | None
     distance: float | None = None  # cosine distance to the query (1 - cos); None only for fakes
+    name_match: bool = False  # the question names this card (see Retriever name_match)
 
 
 class Retriever:
@@ -72,6 +77,7 @@ class Retriever:
         *,
         candidates: int = 50,
         max_distance: float | None = None,
+        name_match: bool = False,
     ) -> None:
         if candidates < 1:
             raise ValueError("candidates must be at least 1")
@@ -101,6 +107,14 @@ class Retriever:
             corpus = [tokenize(c.title + " " + c.text) for c in members]
             if any(corpus):  # BM25Okapi divides by the average length
                 self._bm25[source] = BM25Okapi(corpus)
+        # Card names written in a question -> that card's chunks, per named source.
+        self._name_index: CardNameIndex | None = None
+        self._named_ids: dict[tuple[str, str], list[str]] = {}
+        if name_match:
+            named = [c for c in chunks if c.source in NAMED_SOURCES]
+            self._name_index = CardNameIndex(c.title for c in named)
+            for c in named:
+                self._named_ids.setdefault((c.source, normalize_name(c.title)), []).append(c.id)
 
     @property
     def chunks(self) -> tuple[Chunk, ...]:
@@ -111,6 +125,11 @@ class Retriever:
     def max_distance(self) -> float | None:
         """Hits farther than this cosine distance are dropped; None = no cutoff."""
         return self._max_distance
+
+    @property
+    def name_match(self) -> bool:
+        """True when a question's named cards replace the other card_text/card_rulings hits."""
+        return self._name_index is not None
 
     def _vector_ranking(
         self, query_vec: list[float], source: str
@@ -166,6 +185,7 @@ class Retriever:
             return []
         query_vec = self._embedder.embed_query(query)
         tokens = tokenize(query)
+        names = self._name_index.match(query) if self._name_index is not None else []
         hits: list[Hit] = []
         for source in wanted:
             vector, distance = self._vector_ranking(query_vec, source)
@@ -173,7 +193,13 @@ class Retriever:
             vector_rank = {item_id: r for r, item_id in enumerate(vector, start=1)}
             bm25_rank = {item_id: r for r, item_id in enumerate(keyword, start=1)}
             fused = rrf([vector, keyword])
-            top = sorted(fused, key=lambda i: (-fused[i], i))[:per_source]
+            named = list(
+                dict.fromkeys(i for n in names for i in self._named_ids.get((source, n), []))
+            )
+            if named:  # only the named cards; best fused score first, unranked ones last
+                top = sorted(named, key=lambda i: (-fused.get(i, 0.0), i))[:per_source]
+            else:
+                top = sorted(fused, key=lambda i: (-fused[i], i))[:per_source]
             distance.update(
                 self._distances_from_embeddings(query_vec, [i for i in top if i not in distance])
             )
@@ -185,10 +211,19 @@ class Retriever:
                     "loaded; run `yugioh-rag index` and start again"
                 )
             limit = self._max_distance
+            is_named = bool(named)
             hits.extend(
-                Hit(self._by_id[i], fused[i], vector_rank.get(i), bm25_rank.get(i), distance[i])
+                Hit(
+                    self._by_id[i],
+                    fused.get(i, 0.0),
+                    vector_rank.get(i),
+                    bm25_rank.get(i),
+                    distance[i],
+                    name_match=is_named,
+                )
                 for i in top
-                if limit is None or distance[i] <= limit  # no backfill from lower ranks
+                # Named cards skip the cutoff; no backfill from lower ranks.
+                if is_named or limit is None or distance[i] <= limit
             )
-        hits.sort(key=lambda h: (-h.score, h.chunk.id))
+        hits.sort(key=lambda h: (not h.name_match, -h.score, h.chunk.id))
         return hits

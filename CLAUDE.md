@@ -16,12 +16,12 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   -> `data/processed/chunks.jsonl`. The rulebook PDF is placed by hand at `data/raw/rulebook.pdf`.
 - Build/update the search index: `uv run yugioh-rag index [--chunks PATH] [--rebuild]`
   (incremental by text hash; first run downloads the embedding model into `data/models/`)
-- Search: `uv run yugioh-rag search QUERY [--k N] [--source {rulebook,card_text,card_rulings}]... [--full] [--max-distance X]`
+- Search: `uv run yugioh-rag search QUERY [--k N] [--source {rulebook,card_text,card_rulings}]... [--full] [--max-distance X] [--no-name-match]`
 - Answer one question with citations (needs `LLM_API_KEY`):
-  `uv run yugioh-rag ask QUESTION [--k N] [--source S]... [--max-distance X] [--show-context]`
-- Question loop (index loaded once, no history): `uv run yugioh-rag chat [--k N] [--source S]... [--max-distance X]`
+  `uv run yugioh-rag ask QUESTION [--k N] [--source S]... [--max-distance X] [--no-name-match] [--show-context]`
+- Question loop (index loaded once, no history): `uv run yugioh-rag chat [--k N] [--source S]... [--max-distance X] [--no-name-match]`
 - Evaluate (retrieval metrics offline; `--answers` also checks real LLM answers, needs `LLM_API_KEY`):
-  `uv run yugioh-rag eval [--questions PATH] [--k N] [--source S]... [--max-distance X] [--answers] [--out FILE] [--verbose]`
+  `uv run yugioh-rag eval [--questions PATH] [--k N] [--source S]... [--max-distance X] [--no-name-match] [--answers] [--out FILE] [--verbose]`
   (questions default `eval/questions.jsonl`; put `--out` files in `eval/runs/`, which is gitignored)
 
 ## Stack
@@ -29,7 +29,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - Retrieval: Chroma (local index in `data/index/`, gitignored), fastembed embeddings
   (`BAAI/bge-small-en-v1.5` by default, cached in `data/models/`), rank-bm25 keyword search,
   fused with Reciprocal Rank Fusion per source; hits farther than cosine distance 0.30 from the
-  query are dropped (`YUGIOH_RAG_MAX_DISTANCE` / `--max-distance`, `off` disables).
+  query are dropped (`YUGIOH_RAG_MAX_DISTANCE` / `--max-distance`, `off` disables). Cards named
+  exactly in the question replace the other card_text/card_rulings hits and skip the cutoff
+  (`retrieval/card_names.py`; `--no-name-match` disables).
 - LLM provider: DeepSeek via the `openai` SDK, behind `llm.LLMProvider`. Config and keys come
   from env vars or `./.env` (see `.env.example`).
 

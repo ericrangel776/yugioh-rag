@@ -665,8 +665,20 @@ def test_report_to_json_round_trips() -> None:
     assert a["found"] == [{"source": "rulebook", "title": "Trap Cards"}]
     assert a["missing"] == [{"source": "card_text", "title": "Raigeki"}]
     assert a["hits"] == [
-        {"source": "card_text", "title": "Pot of Greed", "relevant": False, "distance": None},
-        {"source": "rulebook", "title": "Trap Cards", "relevant": True, "distance": None},
+        {
+            "source": "card_text",
+            "title": "Pot of Greed",
+            "relevant": False,
+            "distance": None,
+            "name_match": False,
+        },
+        {
+            "source": "rulebook",
+            "title": "Trap Cards",
+            "relevant": True,
+            "distance": None,
+            "name_match": False,
+        },
     ]
     assert a["verdict"] == "yes"
     assert a["expected_verdict"] == "no"
@@ -713,7 +725,13 @@ def test_report_to_json_without_recorded_distances_writes_null() -> None:
     report = EvalReport(per_source=4, sources=["rulebook"], retrieval=[result])
     entry = report_to_json(report, {})["questions"][0]  # type: ignore[index]
     assert entry["hits"] == [
-        {"source": "rulebook", "title": "A", "relevant": True, "distance": None}
+        {
+            "source": "rulebook",
+            "title": "A",
+            "relevant": True,
+            "distance": None,
+            "name_match": False,
+        }
     ]
 
 
@@ -727,3 +745,18 @@ def test_validate_labels_ignores_sources_not_searched() -> None:
     assert validate_labels(questions, CHUNKS, sources=["card_rulings"]) == [
         "a: no card_rulings chunk titled 'Typo'"
     ]
+
+
+def test_score_retrieval_records_name_matches_in_hit_order() -> None:
+    named = Hit(Chunk("ct-a", "card_text", "A", "..."), 0.0, None, None, 0.5, name_match=True)
+    result = score_retrieval(q("a", ("card_text", "A")), [named, _dist_hit("B", 0.1)])
+    assert result.name_matches == [True, False]
+
+
+def test_report_to_json_records_name_match_per_hit() -> None:
+    named = Hit(Chunk("ct-a", "card_text", "A", "..."), 0.0, None, None, 0.5, name_match=True)
+    report = run_eval(
+        [q("a", ("card_text", "A"))], FakeSearcher({"a?": [named, _dist_hit("B", 0.1)]})
+    )
+    entry = report_to_json(report, {})["questions"][0]  # type: ignore[index]
+    assert [h["name_match"] for h in entry["hits"]] == [True, False]

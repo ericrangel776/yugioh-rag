@@ -1,0 +1,225 @@
+# Yu-Gi-Oh Rules Assistant
+
+Ask a Yu-Gi-Oh rules question and get a short answer that cites its sources: the official
+rulebook, card text, and community card rulings. Under the hood it is a retrieval-augmented
+generation (RAG) pipeline. Hybrid search (local embeddings plus BM25) finds the relevant passages,
+and an LLM answers from those passages only, with numbered citations. If nothing relevant is
+found, it says so instead of guessing.
+
+The index holds about 25,000 chunks: 81 rulebook sections, card text for 14,664 cards, and 10,336
+rulings chunks covering 6,956 cards.
+
+## Demo
+
+These are real runs of `yugioh-rag ask`. Log lines are removed. In the source list, `*` marks the
+sources the answer cites.
+
+A rulebook question:
+
+```text
+$ yugioh-rag ask "Can the player who goes first attack on their first turn?"
+No. The player who goes first cannot conduct their Battle Phase on their first turn [2]. The rulebook states this both in the Battle Phase overview and in the Start Step description [2].
+
+Sources:
+   [1] [rulebook] Draw Phase (page 20, printed 35)
+ * [2] [rulebook] Battle Phase (page 21, printed 37)
+   [3] [rulebook] TURN PLAYER’S PRIORITY (page 27, printed 48)
+   [4] [rulebook] TURN PLAYER’S PRIORITY (page 27, printed 48)
+   [5] [rulebook] Quick-Play Spell Cards (page 17, printed 29)
+   [6] [card_rulings] Rapid Warrior
+       https://yugipedia.com/wiki/Card_Rulings:Rapid_Warrior
+   [7] [card_rulings] Duel Tower
+       https://yugipedia.com/wiki/Card_Rulings:Duel_Tower
+   [8] [card_rulings] Taunt
+       https://yugipedia.com/wiki/Card_Rulings:Taunt
+   [9] [card_rulings] Duel Tower
+       https://yugipedia.com/wiki/Card_Rulings:Duel_Tower
+   [10] [card_text] Duel Tower
+       https://ygoprodeck.com/card/?search=43940008
+   [11] [card_text] I'm Just Gonna Attack!
+       https://ygoprodeck.com/card/?search=300302010
+   [12] [card_text] Capsule Monster Chess
+       https://ygoprodeck.com/card/?search=24056179
+   [13] [card_text] Black Luster Soldier - Envoy of the Beginning
+       https://ygoprodeck.com/card/?search=72989439
+model: deepseek-flash · tokens 2962 in / 39 out
+```
+
+A card-ruling question. The question names a card exactly, so that card's own rulings and text
+replace the other card results:
+
+```text
+$ yugioh-rag ask "Can Ash Blossom & Joyous Spring be activated during the Damage Step?"
+No. The rulings state that Ash Blossom & Joyous Spring "cannot be activated during the Damage Step" [3]. Its effect is a Quick Effect that activates in the hand, and discarding it is a cost [3], but the Damage Step restriction still applies—for example, you cannot chain it to a "Spellbook" Spell Card's Deck-search effect that activates during the Damage Step [1].
+
+Sources:
+ * [1] [card_rulings] Ash Blossom & Joyous Spring
+       https://yugipedia.com/wiki/Card_Rulings:Ash_Blossom_%26_Joyous_Spring
+   [2] [card_rulings] Ash Blossom & Joyous Spring
+       https://yugipedia.com/wiki/Card_Rulings:Ash_Blossom_%26_Joyous_Spring
+ * [3] [card_rulings] Ash Blossom & Joyous Spring
+       https://yugipedia.com/wiki/Card_Rulings:Ash_Blossom_%26_Joyous_Spring
+   [4] [card_rulings] Ash Blossom & Joyous Spring
+       https://yugipedia.com/wiki/Card_Rulings:Ash_Blossom_%26_Joyous_Spring
+   [5] [card_text] Ash Blossom & Joyous Spring
+       https://ygoprodeck.com/card/?search=14558127
+model: deepseek-flash · tokens 1675 in / 85 out
+```
+
+An off-topic question. Every hit is past the distance cutoff, so the LLM is never called:
+
+```text
+$ yugioh-rag ask "What is the best topping for a pizza?"
+No relevant rules, card text, or rulings were found in the index for this question.
+```
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph Ingest["Ingest (offline)"]
+        PDF[Rulebook PDF] --> C[chunks.jsonl]
+        YGO[YGOPRODeck card DB] --> C
+        YP[Yugipedia rulings] --> C
+    end
+    C --> IDX[(Chroma index<br/>bge-small embeddings)]
+    Q[Question] --> S
+    IDX --> S["Search, per source:<br/>vector + BM25, fused with RRF"]
+    S --> N["Exact card names in the question<br/>replace other card hits"]
+    N --> D["Drop hits past cosine distance 0.30"]
+    D --> P["Numbered sources + prompt"]
+    P --> L[LLM]
+    L --> A["Answer with [n] citations"]
+```
+
+- **Three sources, searched separately.** The rulebook, card text and card rulings are ranked
+  separately and merged in a fixed order (exact card-name hits first, then rulebook, rulings,
+  card text). This way a flood of similar card texts can't crowd out the one rulebook section
+  that answers the question. By default it keeps 5 rulebook hits and 4 from each card source.
+- **Hybrid retrieval.** Card names and game terms ("Damage Step", "Spell Speed 2") need exact
+  matches, which BM25 handles well. Paraphrased questions need semantic similarity. The two
+  rankings are combined with Reciprocal Rank Fusion.
+- **Local embeddings.** `BAAI/bge-small-en-v1.5` through fastembed runs on CPU, so indexing and
+  search cost nothing per query. Only the answer step calls an API.
+- **Card-name matching.** If the question names a card exactly, that card's chunks replace the
+  other card results and skip the distance cutoff. Which of its chunks to keep is decided by
+  ranking only within that card.
+- **Grounded answers.** The prompt numbers each source. A yes/no question gets an answer that opens
+  with Yes or No, and sources are cited as `[n]`. Citations are parsed and checked against the source list.
+- **Swappable LLM.** Every call goes through the `LLMProvider` interface. DeepSeek is the current
+  provider, and only `llm/deepseek.py` imports the `openai` SDK (a test enforces this). Adding a
+  provider means one module plus a config value.
+
+## Evaluation
+
+`eval/questions.jsonl` holds 59 hand-labeled questions: 54 on-topic and 5 off-topic. Six rulebook
+questions are **held out**: they were added as an overfitting guard, so tuning isn't judged only
+on the questions it was tuned on, and their labels are never edited after seeing results. Each label names the source and section or card that answers the question. 13
+questions also list evidence sentences that a retrieved chunk must contain.
+
+Current results (`uv run yugioh-rag eval`, default settings):
+
+| metric | overall | rulebook | card text | card rulings |
+|---|---|---|---|---|
+| hit rate (a labeled chunk is retrieved) | 1.00 | 1.00 | 1.00 | 1.00 |
+| recall (share of labels retrieved) | 0.98 | 0.96 | 1.00 | 1.00 |
+| MRR (1 / rank of first labeled hit) | 0.90 | 0.88 | 1.00 | 0.98 |
+| evidence sentences found | 13/13 | | | |
+
+With `--answers`, the real LLM answers each question and deterministic checks score the answers.
+In two separate full runs, both scored:
+
+| answer check | score |
+|---|---|
+| cites a labeled source | 1.00 |
+| invalid citations (numbers not in the source list) | 0.00 |
+| says "not covered" on off-topic questions | 1.00 |
+| yes/no verdict matches the label | 1.00 |
+
+### What didn't work
+
+Each retrieval change is written up as a spec in `docs/specs/`, measured against this set, and
+adopted only if it passes a gate decided before the results are seen. Two recent ideas didn't:
+
+- **Cross-encoder reranking of rulebook hits** ([spec](docs/specs/rulebook-rerank.md)). The best
+  model, `bge-reranker-base`, raised rulebook MRR from 0.882 to 0.923 and passed every quality
+  condition. It took about 4.3 s per question on CPU against a 1 s budget, so it was not adopted.
+- **Splitting rulebook sections at sub-headings** ([spec](docs/specs/rulebook-subheadings.md)).
+  Short sub-sections matched queries too well and pushed out the right sections. Rulebook MRR
+  dropped from 0.882 to 0.812, so it was not adopted.
+
+## Quickstart
+
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv sync                                  # create .venv from uv.lock
+cp .env.example .env                     # then set LLM_API_KEY (DeepSeek)
+
+# 1. Data. The rulebook PDF is not downloaded: save the official rulebook to data/raw/rulebook.pdf.
+uv run yugioh-rag fetch --all-rulings    # card DB + every Yugipedia rulings page (~5 min)
+uv run yugioh-rag ingest                 # -> data/processed/chunks.jsonl
+uv run yugioh-rag index                  # embed into data/index/ (downloads the model once)
+
+# 2. Use it
+uv run yugioh-rag search "Can I chain to a Counter Trap?"     # retrieval only, no LLM
+uv run yugioh-rag ask "Can Monster Tokens be used as Xyz Material?"
+uv run yugioh-rag chat                   # question loop; each question is standalone
+uv run yugioh-rag eval                   # retrieval metrics (add --answers to check LLM answers)
+```
+
+For a quick trial, `fetch --limit N` downloads rulings for only the first N cards. Every
+subcommand has `--help`. The retrieval options shared by `search`, `ask`, `chat` and `eval` are:
+`--k N` (hits per source), `--source {rulebook,card_text,card_rulings}` (repeatable),
+`--max-distance X` (`off` disables the cutoff), and `--no-name-match`.
+
+## Configuration
+
+Settings come from environment variables or a `.env` file in the working directory. Real
+environment variables take precedence. See `.env.example`.
+
+| variable | default | purpose |
+|---|---|---|
+| `LLM_PROVIDER` | `deepseek` | which provider module to use |
+| `LLM_API_KEY` | (none) | API key, needed by `ask`, `chat` and `eval --answers` |
+| `LLM_MODEL` | provider default | model name override |
+| `YUGIOH_RAG_DATA_DIR` | `data` | raw data, chunks, index and model cache |
+| `YUGIOH_RAG_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | embedding model |
+| `YUGIOH_RAG_MAX_DISTANCE` | `0.30` | cosine distance cutoff (`off` disables) |
+| `YUGIOH_RAG_USER_AGENT` | `yugioh-rag/0.1 (personal project)` | User-Agent for downloads |
+| `YUGIOH_RAG_REQUEST_DELAY` | `1.0` | seconds between download requests |
+
+## Project layout
+
+```text
+src/yugioh_rag/
+  cli.py          yugioh-rag console script
+  config.py       the only module that reads env vars and .env
+  answer.py       retrieve, prompt with numbered sources, parse citations
+  evaluation.py   retrieval metrics, answer checks, reports
+  ingestion/      fetch (network) and chunk (offline) the three sources
+  retrieval/      embeddings, Chroma index, hybrid search, card-name matching
+  llm/            provider interface + one module per vendor SDK
+tests/            pytest suite, no network (mocked at the provider boundary)
+eval/             labeled questions
+docs/specs/       one spec per feature or experiment, with measured results
+```
+
+## Development
+
+```bash
+uv run ruff check . && uv run mypy && uv run pytest -q   # lint, strict type check, tests
+```
+
+## Data and license
+
+The code is under the [MIT License](LICENSE). The data it downloads is not, and none of it is
+committed to this repository:
+
+- **Card rulings** come from [Yugipedia](https://yugipedia.com/) under CC BY-SA 4.0. Each chunk
+  keeps its source URL, and answers link to it.
+- **Card text** comes from the [YGOPRODeck](https://ygoprodeck.com/) API.
+- **The rulebook** is © Konami. You supply your own copy, and it is never committed.
+
+This is an unofficial fan project. It is not affiliated with or endorsed by Konami. Answers can be
+wrong, so check the cited sources for anything that matters, such as tournament play.

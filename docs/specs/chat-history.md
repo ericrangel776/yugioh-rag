@@ -208,6 +208,28 @@ Adopt (history on by default in `chat`) only if **both** live runs show:
 If it fails: record both runs under "Result", leave `chat` as it is today (no CLI wiring merges),
 and stop. The likely next steps would be prompt changes or a different strategy, each in its own spec.
 
+## Result (step 3, 2026-12-03)
+Two live runs at commit `55a2fd0` (`deepseek-flash`, default k, all sources;
+`eval/runs/followups-{1,2}.json`, not committed):
+
+| run | raw hit / recall / MRR | rewritten hit / recall / MRR | rank losses | fallbacks | failed |
+|---|---|---|---|---|---|
+| 1 | 0.54 / 0.54 / 0.44 | 1.00 / 1.00 / 0.90 | 0 | 0 | 0 |
+| 2 | 0.54 / 0.54 / 0.44 | 1.00 / 1.00 / 0.90 | 0 | 0 | 0 |
+
+**Gate passed in both runs:** 1. hit rate 1.00 ≥ 0.90. 2. MRR 0.90 ≥ 0.44 + 0.25. 3. No switch or
+standalone case lost rank. 4. No fallbacks or failures. History goes on by default in `chat` (step 4).
+
+Notes:
+- All 6 raw misses were pronoun cases (Ash, Veiler, Lacooda, Nibiru, Maxx "C", Torrential). The
+  rewrite named the card in all 6 and got rank 1 every time. The other 7 cases kept the same rank.
+- The wording differs between the runs even at temperature 0 (e.g. Veiler, Lacooda, Mirror Force),
+  but every rank came out the same.
+- The rewrite often puts card names in quotes (`"Torrential Tribute"`), and in run 2 it wrote
+  `"Maxx "C""`. Name matching and search still found every card.
+- `fu-battle-to-reborn` ranks 5 both raw and rewritten (the rulebook comes before card_text in the
+  merged list), so it is no loss.
+
 ## Edge cases
 | Case | Behavior |
 |---|---|

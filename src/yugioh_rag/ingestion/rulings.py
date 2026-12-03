@@ -15,8 +15,10 @@ logger = logging.getLogger(__name__)
 
 LICENSE = "CC BY-SA 4.0 (Yugipedia)"
 _HEADING = re.compile(r"^(=+)\s*(.*?)\s*\1\s*$")
-# Level-2 sections left out of the chunks, compared lowercased.
+# Sections left out of the chunks, at any heading level, compared lowercased.
 DROPPED_SECTIONS = frozenset({"previously official rulings", "references"})
+# Transclusion markers on group pages; they can glue a heading to the end of a line.
+_INCLUDE_TAGS = re.compile(r"</?\s*(?:noinclude|includeonly|onlyinclude)\s*/?>", re.IGNORECASE)
 
 
 def _strip(code: str | Wikicode) -> str:
@@ -46,10 +48,10 @@ def clean_sections(wikitext: str) -> list[tuple[str, str]]:
 
     Text before the first level-2 heading gets heading "". Deeper headings (=== Q&A Rulings ===)
     stay inside their level-2 section as a plain line, and only when content follows them.
-    Sections whose heading is in DROPPED_SECTIONS, with all their sub-sections, are dropped, as
-    are sections with no body. Body lines are one '- ' line per ruling.
+    A section at any level whose heading is in DROPPED_SECTIONS is dropped with all its
+    sub-sections, as are sections with no body. Body lines are one '- ' line per ruling.
     """
-    code = mwparserfromhell.parse(wikitext)
+    code = mwparserfromhell.parse(_INCLUDE_TAGS.sub("\n", wikitext))
     for tag in code.filter_tags(recursive=True):
         if str(tag.tag).strip().lower() in ("ref", "references"):
             try:
@@ -61,16 +63,23 @@ def clean_sections(wikitext: str) -> list[tuple[str, str]]:
     # Each entry is (heading, lines); the first one has no heading.
     sections: list[tuple[str, list[str]]] = [("", [])]
     pending_subheading = ""  # a deeper heading, written only once content follows it
+    dropped_level = 0  # while > 0, skip everything until a heading at this level or higher
     for raw in str(code).splitlines():
         line = raw.strip()
         heading = _HEADING.match(line)
         if heading:
+            level = len(heading.group(1))
+            if dropped_level and level > dropped_level:
+                continue
             title = _strip(heading.group(2))
-            if len(heading.group(1)) == 2:
+            dropped_level = level if title.lower() in DROPPED_SECTIONS else 0
+            if level == 2:
                 sections.append((title, []))
                 pending_subheading = ""
             else:
-                pending_subheading = title
+                pending_subheading = "" if dropped_level else title
+            continue
+        if dropped_level:
             continue
         marker = re.match(r"^[*#:;]+\s*", line)
         text = _strip(line[marker.end() :] if marker else line)

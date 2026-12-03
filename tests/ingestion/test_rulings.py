@@ -138,6 +138,33 @@ def test_previously_official_section_and_its_subsections_are_dropped() -> None:
     assert "Old" not in clean_wikitext(wikitext)
 
 
+def test_previously_official_subsection_is_dropped_at_any_level() -> None:
+    wikitext = (
+        "== OCG Rulings ==\n* Current ruling.\n"
+        "=== Previously Official Rulings ===\n* Old ruling.\n"
+        "==== Old TCG ====\n* Older ruling.\n"
+        "=== Q&A Rulings ===\n* Q: Still current?\n"
+        "== TCG Rulings ==\n* TCG ruling.\n"
+    )
+    assert clean_sections(wikitext) == [
+        ("OCG Rulings", "- Current ruling.\nQ&A Rulings\n- Q: Still current?"),
+        ("TCG Rulings", "- TCG ruling."),
+    ]
+
+
+def test_noinclude_wrapped_heading_is_recognized() -> None:
+    wikitext = (
+        '<noinclude>\nThe following rulings apply to all "X" monsters.\n\n'
+        "</noinclude>===OCG Rulings===\n* A ruling.<noinclude>\n\n"
+        "=== TCG Rulings ===\n{{Previously Official Rulings |Old = \n* Old ruling.\n}}\n"
+        "</noinclude>"
+    )
+    text = clean_wikitext(wikitext)
+    assert text == 'The following rulings apply to all "X" monsters.\nOCG Rulings\n- A ruling.'
+    for leak in ("noinclude", "Previously Official", "Old ruling", "==="):
+        assert leak not in text
+
+
 def test_dropped_heading_match_ignores_case() -> None:
     assert clean_sections("== previously official RULINGS ==\n* Old.\n") == []
 

@@ -116,6 +116,87 @@ def test_negative_limit_is_an_argument_error(fake_fetch: dict[str, Any]) -> None
     assert exc.value.code == 2
 
 
+@pytest.fixture
+def fake_all_rulings(fake_fetch: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Stub fetch_all_rulings on top of fake_fetch; fetch_rulings must not be called."""
+    calls: dict[str, Any] = {
+        "count": 0,
+        "report": FetchReport(fetched=3, cached=4, missing=1, listed=8),
+    }
+
+    def fetch_all_rulings(client: object, raw_dir: Path, **kw: Any) -> FetchReport:
+        calls["count"] += 1
+        calls.update(kw)
+        if isinstance(calls["report"], Exception):
+            raise calls["report"]
+        report: FetchReport = calls["report"]
+        return report
+
+    def no_per_card(*args: Any, **kw: Any) -> FetchReport:
+        raise AssertionError("fetch_rulings should not run with --all-rulings")
+
+    monkeypatch.setattr(cli, "fetch_all_rulings", fetch_all_rulings)
+    monkeypatch.setattr(cli, "fetch_rulings", no_per_card)
+    return calls
+
+
+def test_all_rulings_calls_batch_fetch_and_prints_summary(
+    fake_all_rulings: dict[str, Any], fake_fetch: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["fetch", "--all-rulings", "--refresh"]) == 0
+    assert fake_all_rulings["count"] == 1
+    assert fake_all_rulings["refresh"] is True
+    assert fake_all_rulings["delay"] == 1.0
+    assert fake_fetch["card_db"] == 1
+    out = capsys.readouterr().out
+    assert "Rulings: listed 8, fetched 3, cached 4, missing 1, failed 0" in out
+
+
+def test_all_rulings_with_skip_cards_needs_no_card_db(
+    fake_all_rulings: dict[str, Any], fake_fetch: dict[str, Any], data_dir: Path
+) -> None:
+    assert not (data_dir / "raw" / "cards" / "cardinfo.json").exists()
+    assert cli.main(["fetch", "--all-rulings", "--skip-cards"]) == 0
+    assert fake_fetch["card_db"] == 0
+    assert fake_all_rulings["count"] == 1
+
+
+def test_all_rulings_returns_1_and_lists_failed_cards(
+    fake_all_rulings: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_all_rulings["report"] = FetchReport(fetched=1, failed=["Bad Card"], listed=2)
+    assert cli.main(["fetch", "--all-rulings", "--skip-cards"]) == 1
+    out = capsys.readouterr().out
+    assert "listed 2, fetched 1, cached 0, missing 0, failed 1" in out
+    assert "  failed: Bad Card" in out
+
+
+def test_all_rulings_listing_failure_exits_1_with_message(
+    fake_all_rulings: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_all_rulings["report"] = FetchError("HTTP 500 from api")
+    assert cli.main(["fetch", "--all-rulings", "--skip-cards"]) == 1
+    assert "Could not list rulings pages: HTTP 500 from api" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("other", [["--cards", "cards.txt"], ["--limit", "5"]])
+def test_all_rulings_with_cards_or_limit_is_an_argument_error(
+    fake_all_rulings: dict[str, Any], other: list[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["fetch", "--all-rulings", *other])
+    assert exc.value.code == 2
+    assert fake_all_rulings["count"] == 0
+
+
+def test_cards_with_limit_is_an_argument_error(fake_fetch: dict[str, Any], tmp_path: Path) -> None:
+    cards = tmp_path / "cards.txt"
+    cards.write_text("Ash Blossom & Joyous Spring\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["fetch", "--cards", str(cards), "--limit", "5"])
+    assert exc.value.code == 2
+
+
 def test_no_command_is_an_argument_error() -> None:
     with pytest.raises(SystemExit) as exc:
         cli.main([])

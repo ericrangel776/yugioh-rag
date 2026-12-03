@@ -24,6 +24,7 @@ from yugioh_rag.evaluation import (
 from yugioh_rag.ingestion.fetch import (
     FetchError,
     cardinfo_path,
+    fetch_all_rulings,
     fetch_card_db,
     fetch_rulings,
     make_client,
@@ -71,13 +72,19 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     fetch = sub.add_parser("fetch", help="Download card text and card rulings (network).")
-    fetch.add_argument(
+    which = fetch.add_mutually_exclusive_group()
+    which.add_argument(
         "--limit",
         type=_non_negative_int,
         default=20,
         help="Fetch rulings for the first N cards (default 20).",
     )
-    fetch.add_argument("--cards", type=Path, help="File with one card name per line.")
+    which.add_argument("--cards", type=Path, help="File with one card name per line.")
+    which.add_argument(
+        "--all-rulings",
+        action="store_true",
+        help="Fetch every Yugipedia rulings page (~8k), 50 per request.",
+    )
     fetch.add_argument("--refresh", action="store_true", help="Re-download cached files.")
     fetch.add_argument(
         "--skip-cards", action="store_true", help="Do not download the card database."
@@ -197,7 +204,7 @@ def _cmd_fetch(
             parser.error(f"--cards file not found: {cards_file}")
         if not select_card_names(cardinfo_path(raw_dir), None, cards_file):
             parser.error(f"--cards file has no card names: {cards_file}")
-    elif args.skip_cards and not cardinfo_path(raw_dir).exists():
+    elif args.skip_cards and not args.all_rulings and not cardinfo_path(raw_dir).exists():
         parser.error(
             "--skip-cards needs a card list: pass --cards or fetch the card database first"
         )
@@ -210,6 +217,21 @@ def _cmd_fetch(
                 print(f"Could not download the card database: {exc}", file=sys.stderr)
                 return 1
             print(f"Card database: {path}")
+        if args.all_rulings:
+            try:
+                report = fetch_all_rulings(
+                    client, raw_dir, refresh=args.refresh, delay=settings.request_delay_seconds
+                )
+            except FetchError as exc:
+                print(f"Could not list rulings pages: {exc}", file=sys.stderr)
+                return 1
+            print(
+                f"Rulings: listed {report.listed}, fetched {report.fetched}, "
+                f"cached {report.cached}, missing {report.missing}, failed {len(report.failed)}"
+            )
+            for name in report.failed:
+                print(f"  failed: {name}")
+            return 1 if report.failed else 0
         names = select_card_names(cardinfo_path(raw_dir), args.limit, cards_file)
         report = fetch_rulings(
             client, names, raw_dir, refresh=args.refresh, delay=settings.request_delay_seconds

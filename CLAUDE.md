@@ -20,10 +20,15 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - Search: `uv run yugioh-rag search QUERY [--k N] [--source {rulebook,card_text,card_rulings}]... [--full] [--max-distance X] [--no-name-match]`
 - Answer one question with citations (needs `LLM_API_KEY`):
   `uv run yugioh-rag ask QUESTION [--k N] [--source S]... [--max-distance X] [--no-name-match] [--show-context]`
-- Question loop (index loaded once, no history): `uv run yugioh-rag chat [--k N] [--source S]... [--max-distance X] [--no-name-match]`
+- Question loop (index loaded once; follow-ups are rewritten into standalone questions from the
+  last 3 turns, `/new` or `/reset` starts over, `--no-history` makes every question standalone):
+  `uv run yugioh-rag chat [--k N] [--source S]... [--max-distance X] [--no-name-match] [--no-history]`
 - Evaluate (retrieval metrics offline; `--answers` also checks real LLM answers, needs `LLM_API_KEY`):
   `uv run yugioh-rag eval [--questions PATH] [--k N] [--source S]... [--max-distance X] [--no-name-match] [--answers] [--out FILE] [--verbose]`
   (questions default `eval/questions.jsonl`; put `--out` files in `eval/runs/`, which is gitignored)
+- Evaluate follow-up rewriting, raw vs rewritten retrieval (needs `LLM_API_KEY`; not with
+  `--questions`/`--answers`): `uv run yugioh-rag eval --followups [PATH] [--k N] [--source S]...
+  [--max-distance X] [--no-name-match] [--out FILE] [--verbose]` (default `eval/followups.jsonl`)
 - `--k` (search/ask/chat/eval) defaults to 5 rulebook hits and 4 per card source; `--k N` sets N
   for every source.
 
@@ -47,10 +52,14 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - `src/yugioh_rag/cli.py` - `yugioh-rag` console script (`fetch`, `ingest`, `index`, `search`,
   `ask`, `chat`, `eval`)
 - `src/yugioh_rag/answer.py` - retrieve, prompt the LLM with numbered sources, parse citations
+- `src/yugioh_rag/conversation.py` - chat history (last 3 turns) and the LLM rewrite of a
+  follow-up into a standalone question; the answering call never sees the history
 - `src/yugioh_rag/evaluation.py` - load labeled questions, score retrieval (hit rate, recall, MRR,
   noise), deterministic answer checks, ASCII report and JSON results
 - `eval/questions.jsonl` - hand-labeled eval questions (labels are source + title; optional
   `evidence` snippets that a retrieved chunk must contain, checked when no `--source` is given)
+- `eval/followups.jsonl` - hand-labeled follow-up conversations (`kind`, 1-3 `history` questions,
+  the scored follow-up, labels). Frozen; see `docs/specs/chat-history.md`
 - `src/yugioh_rag/ingestion/` - fetch (network, `fetch.py`) and chunk (offline) the rulebook,
   card text, and card rulings; `pipeline.py` writes `chunks.jsonl`
 - `src/yugioh_rag/retrieval/` - embed, index (Chroma), and search chunks

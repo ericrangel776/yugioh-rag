@@ -136,6 +136,23 @@ In two separate full runs, both scored:
 | says "not covered" on off-topic questions | 1.00 |
 | yes/no verdict matches the label | 1.00 |
 
+### Follow-up questions
+
+`chat` rewrites a follow-up such as "Can it be activated during the Damage Step?" into a standalone
+question before searching ([spec](docs/specs/chat-history.md)). `eval/followups.jsonl` holds 13
+hand-labeled conversations (8 pronoun, 1 ellipsis, 2 topic switches, 2 already standalone). Only
+the last question of each is scored, once as typed and once rewritten. Results from
+`uv run yugioh-rag eval --followups` (two live runs, identical numbers):
+
+| metric | follow-up as typed | rewritten |
+|---|---|---|
+| hit rate | 0.54 | 1.00 |
+| recall | 0.54 | 1.00 |
+| MRR | 0.44 | 0.90 |
+
+All 6 misses as typed were pronoun follow-ups, and the rewrite found each card at rank 1. No topic
+switch or standalone question lost rank, and no rewrite failed.
+
 ### What didn't work
 
 Each retrieval change is written up as a spec in `docs/specs/`, measured against this set, and

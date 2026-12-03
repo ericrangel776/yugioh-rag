@@ -207,7 +207,8 @@ uv run ruff check . && uv run mypy && uv run pytest -q
 uv run yugioh-rag search "Can Ghost Belle & Haunted Mansion be activated during the Damage Step?" --source card_rulings --full
         # one of the 4 chunks shown contains "It can be activated even during the Damage Step"
 uv run yugioh-rag eval --out eval/runs/named-after.json                  # evidence 13/13 found
-uv run yugioh-rag eval --source rulebook                                 # evidence n/a (--source)
+uv run yugioh-rag eval --source card_rulings                             # evidence n/a (--source)
+        # (with --source rulebook the evidence questions are skipped, so no evidence line)
 uv run yugioh-rag eval --answers --out eval/runs/named-after-answers-1.json
 uv run yugioh-rag eval --answers --out eval/runs/named-after-answers-2.json
 ```

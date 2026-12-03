@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 
 LICENSE = "CC BY-SA 4.0 (Yugipedia)"
 _HEADING = re.compile(r"^(=+)\s*(.*?)\s*\1\s*$")
+# Level-2 sections left out of the chunks, compared lowercased.
+DROPPED_SECTIONS = frozenset({"previously official rulings", "references"})
 
 
 def _strip(code: str | Wikicode) -> str:
@@ -39,8 +41,14 @@ def _render_templates(code: Wikicode) -> None:
             code.remove(template)
 
 
-def clean_wikitext(wikitext: str) -> str:
-    """Convert rulings wikitext to plain text, one '- ' line per ruling."""
+def clean_sections(wikitext: str) -> list[tuple[str, str]]:
+    """(level-2 heading, plain body) per kept section, in page order.
+
+    Text before the first level-2 heading gets heading "". Deeper headings (=== Q&A Rulings ===)
+    stay inside their level-2 section as a plain line, and only when content follows them.
+    Sections whose heading is in DROPPED_SECTIONS, with all their sub-sections, are dropped, as
+    are sections with no body. Body lines are one '- ' line per ruling.
+    """
     code = mwparserfromhell.parse(wikitext)
     for tag in code.filter_tags(recursive=True):
         if str(tag.tag).strip().lower() in ("ref", "references"):
@@ -50,21 +58,39 @@ def clean_wikitext(wikitext: str) -> str:
                 pass  # already removed together with an enclosing tag
     _render_templates(code)
 
-    # Each section is [heading, line, line, ...]; the first one has no heading.
-    sections: list[list[str]] = [[""]]
+    # Each entry is (heading, lines); the first one has no heading.
+    sections: list[tuple[str, list[str]]] = [("", [])]
+    pending_subheading = ""  # a deeper heading, written only once content follows it
     for raw in str(code).splitlines():
         line = raw.strip()
         heading = _HEADING.match(line)
         if heading:
-            sections.append([_strip(heading.group(2))])
+            title = _strip(heading.group(2))
+            if len(heading.group(1)) == 2:
+                sections.append((title, []))
+                pending_subheading = ""
+            else:
+                pending_subheading = title
             continue
         marker = re.match(r"^[*#:;]+\s*", line)
         text = _strip(line[marker.end() :] if marker else line)
         if text:
-            sections[-1].append(f"- {text}" if marker else text)
+            lines = sections[-1][1]
+            if pending_subheading:
+                lines.append(pending_subheading)
+                pending_subheading = ""
+            lines.append(f"- {text}" if marker else text)
 
-    # Drop sections with no content (e.g. a trailing "References" heading).
-    blocks = ["\n".join(([title] if title else []) + lines) for title, *lines in sections if lines]
+    return [
+        (title, "\n".join(lines))
+        for title, lines in sections
+        if lines and title.lower() not in DROPPED_SECTIONS
+    ]
+
+
+def clean_wikitext(wikitext: str) -> str:
+    """Convert rulings wikitext to plain text: 'heading\\nbody' blocks joined by blank lines."""
+    blocks = [f"{title}\n{body}" if title else body for title, body in clean_sections(wikitext)]
     return "\n\n".join(blocks)
 
 
@@ -76,25 +102,27 @@ def ruling_file_chunks(path: Path) -> list[Chunk]:
     if record.get("missing"):
         return []
     card = record["card"]
-    body = clean_wikitext(str(record.get("wikitext") or ""))
-    if not body:
-        return []
-    prefix = f"Rulings for {card}:\n"
-    metadata = {"card_name": card, "url": str(record.get("url", "")), "license": LICENSE}
+    base = {"card_name": card, "url": str(record.get("url", "")), "license": LICENSE}
     if record.get("fetched_at"):
         # When this snapshot of the rulings page was downloaded, so answers can be dated.
-        metadata["fetched_at"] = str(record["fetched_at"])
+        base["fetched_at"] = str(record["fetched_at"])
     slug = slugify(card)
-    return [
-        Chunk(
-            id=f"card_rulings:{slug}:{i}",
-            source="card_rulings",
-            title=card,
-            text=prefix + piece,
-            metadata=dict(metadata),
-        )
-        for i, piece in enumerate(split_text(body, DEFAULT_MAX_CHARS - len(prefix)))
-    ]
+    chunks: list[Chunk] = []
+    for section, body in clean_sections(str(record.get("wikitext") or "")):
+        prefix = f"Rulings for {card} ({section}):\n" if section else f"Rulings for {card}:\n"
+        # Chroma metadata can't hold None, and "" would be noise, so leave the key out.
+        metadata = {**base, "section": section} if section else dict(base)
+        for piece in split_text(body, DEFAULT_MAX_CHARS - len(prefix)):
+            chunks.append(
+                Chunk(
+                    id=f"card_rulings:{slug}:{len(chunks)}",
+                    source="card_rulings",
+                    title=card,
+                    text=prefix + piece,
+                    metadata=dict(metadata),
+                )
+            )
+    return chunks
 
 
 def rulings_chunks(rulings_dir: Path, skipped: list[str] | None = None) -> list[Chunk]:

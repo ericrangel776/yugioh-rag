@@ -1,30 +1,40 @@
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from yugioh_rag.answer import NO_CONTEXT_ANSWER, Answer, Answerer
+from yugioh_rag.conversation import REWRITE_PROMPT, Conversation
 from yugioh_rag.evaluation import (
     EvalQuestion,
     EvalReport,
+    FollowupCase,
+    FollowupResult,
     GoldLabel,
     RetrievalResult,
     check_answer,
+    followup_metrics,
+    followup_report_to_json,
+    format_followup_report,
     format_report,
     leading_verdict,
+    load_followups,
     load_questions,
     normalize_evidence,
     normalize_title,
+    rank_losses,
     report_to_json,
     run_eval,
+    run_followup_eval,
     says_not_covered,
     score_retrieval,
     validate_evidence,
     validate_labels,
 )
-from yugioh_rag.ingestion.models import Chunk, Source
+from yugioh_rag.ingestion.models import SOURCES, Chunk, Source
 from yugioh_rag.llm import Completion, LLMAuthError, LLMError, Message
 from yugioh_rag.retrieval.search import Hit
 
@@ -965,3 +975,386 @@ def test_validate_evidence_reports_snippets_in_no_chunk() -> None:
     assert validate_evidence(questions, chunks) == [
         "typo: evidence not in any chunk: 'activated in the Damge Step'"
     ]
+
+
+# --- follow-up eval ---
+
+
+ASH_FU = {
+    "id": "fu-ash",
+    "kind": "pronoun",
+    "history": ["What does Ash do?"],
+    "question": "Can it be chained?",
+    "expected": [{"source": "card_rulings", "title": "Ash Blossom"}],
+    "notes": "",
+}
+SOLEMN_FU = {
+    "id": "fu-solemn",
+    "kind": "switch",
+    "history": ["What does Ash do?", "Can it be chained?"],
+    "question": "What does Solemn cost?",
+    "expected": [{"source": "card_text", "title": "Solemn"}],
+}
+
+
+def write_followups(tmp_path: Path, *items: dict[str, Any]) -> Path:
+    path = tmp_path / "followups.jsonl"
+    path.write_text("".join(json.dumps(item) + "\n" for item in items), encoding="utf-8")
+    return path
+
+
+def test_load_followups_valid_file(tmp_path: Path) -> None:
+    cases = load_followups(write_followups(tmp_path, ASH_FU, SOLEMN_FU))
+    assert cases == [
+        FollowupCase(
+            "fu-ash",
+            "pronoun",
+            ("What does Ash do?",),
+            EvalQuestion(
+                "fu-ash", "Can it be chained?", (GoldLabel("card_rulings", "Ash Blossom"),)
+            ),
+        ),
+        FollowupCase(
+            "fu-solemn",
+            "switch",
+            ("What does Ash do?", "Can it be chained?"),
+            EvalQuestion(
+                "fu-solemn", "What does Solemn cost?", (GoldLabel("card_text", "Solemn"),)
+            ),
+        ),
+    ]
+
+
+def _fu(**changes: Any) -> dict[str, Any]:
+    item = {**ASH_FU, **changes}
+    return {k: v for k, v in item.items() if v is not None}
+
+
+@pytest.mark.parametrize(
+    ("item", "reason"),
+    [
+        (_fu(extra=1), "unknown key(s): extra"),
+        (_fu(id="Bad Id"), "must match [a-z0-9-]+"),
+        (_fu(kind="pun"), "kind must be one of: pronoun, ellipsis, switch, standalone"),
+        (_fu(kind=None), "kind must be one of"),
+        (_fu(history=[]), "'history' must be a list of 1-3 non-blank questions"),
+        (_fu(history=None), "'history' must be a list of 1-3 non-blank questions"),
+        (_fu(history=["a", "b", "c", "d"]), "'history' must be a list of 1-3"),
+        (_fu(history=["a", " "]), "'history' must be a list of 1-3"),
+        (_fu(history="a"), "'history' must be a list of 1-3"),
+        (_fu(question=" "), "missing or blank 'question'"),
+        (_fu(expected=[]), "'expected' must be a non-empty list"),
+        (_fu(expected=None), "'expected' must be a non-empty list"),
+        (_fu(expected=[{"source": "x", "title": "t"}]), "unknown source 'x'"),
+        (_fu(notes=3), "'notes' must be a string"),
+    ],
+)
+def test_load_followups_errors_report_path_and_line(
+    tmp_path: Path, item: dict[str, Any], reason: str
+) -> None:
+    path = write_followups(tmp_path, SOLEMN_FU, item)
+    with pytest.raises(ValueError) as info:
+        load_followups(path)
+    assert str(info.value).startswith(f"{path}:2: ")
+    assert reason in str(info.value)
+
+
+def test_load_followups_duplicate_id(tmp_path: Path) -> None:
+    path = write_followups(tmp_path, ASH_FU, ASH_FU)
+    with pytest.raises(ValueError, match=r":2: duplicate id 'fu-ash'"):
+        load_followups(path)
+
+
+def test_load_followups_invalid_json(tmp_path: Path) -> None:
+    path = tmp_path / "followups.jsonl"
+    path.write_text("{not json\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r":1: invalid JSON"):
+        load_followups(path)
+
+
+def test_load_followups_empty_file(tmp_path: Path) -> None:
+    path = tmp_path / "followups.jsonl"
+    path.write_text("\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="no follow-up conversations"):
+        load_followups(path)
+
+
+class ConvProvider:
+    """Rewrite calls return `rewrites[last question]` (default: unchanged); answer calls
+    return `answers[question]` (default "Answer [1].")."""
+
+    name = "fake"
+    model = "fake-model"
+
+    def __init__(
+        self,
+        rewrites: dict[str, str | Exception] | None = None,
+        answers: dict[str, str | Exception] | None = None,
+    ) -> None:
+        self.rewrites = rewrites or {}
+        self.answers = answers or {}
+        self.log: list[tuple[str, str]] = []  # ("rewrite" | "answer", question)
+        self.rewrite_inputs: list[str] = []
+
+    def complete(self, messages: Sequence[Message], *, max_tokens: int = 1024) -> Completion:
+        content = messages[-1].content
+        if messages[0].content == REWRITE_PROMPT:
+            question = content.rsplit("Last question: ", 1)[1]
+            self.log.append(("rewrite", question))
+            self.rewrite_inputs.append(content)
+            reply = self.rewrites.get(question, question)
+        else:
+            question = content.rsplit("Question: ", 1)[1]
+            self.log.append(("answer", question))
+            reply = self.answers.get(question, "Answer [1].")
+        if isinstance(reply, Exception):
+            raise reply
+        return Completion(reply, "fake-model", 1, 1)
+
+
+ASH_HIT = hit("card_rulings", "Ash Blossom")
+SOLEMN_HIT = hit("card_text", "Solemn")
+OTHER_HIT = hit("rulebook", "Chain Links")
+FU_SEARCH = {
+    "What does Ash do?": [ASH_HIT],
+    "Can it be chained?": [OTHER_HIT],
+    "Can Ash Blossom be chained?": [ASH_HIT],
+    "What does Solemn cost?": [OTHER_HIT, SOLEMN_HIT],
+    "What does Solemn Judgment cost?": [OTHER_HIT],
+}
+
+
+def run_fu(
+    tmp_path: Path,
+    provider: ConvProvider,
+    items: Sequence[dict[str, Any]] = (ASH_FU, SOLEMN_FU),
+    **kwargs: Any,
+) -> tuple[list[FollowupResult], FakeSearcher, list[int]]:
+    cases = load_followups(write_followups(tmp_path, *items))
+    searcher = FakeSearcher(FU_SEARCH)
+    made = [0]
+
+    def make_conversation() -> Conversation:
+        made[0] += 1
+        return Conversation(Answerer(searcher, provider), provider)
+
+    return run_followup_eval(cases, searcher, make_conversation, **kwargs), searcher, made
+
+
+def test_run_followup_eval_answers_history_then_searches_raw_and_rewrite(tmp_path: Path) -> None:
+    provider = ConvProvider({"Can it be chained?": "Can Ash Blossom be chained?"})
+    results, searcher, made = run_fu(tmp_path, provider, [ASH_FU])
+    assert made == [1]
+    assert provider.log == [("answer", "What does Ash do?"), ("rewrite", "Can it be chained?")]
+    assert [c["query"] for c in searcher.calls] == [
+        "What does Ash do?",
+        "Can it be chained?",
+        "Can Ash Blossom be chained?",
+    ]
+    (result,) = results
+    assert result.case_id == "fu-ash"
+    assert result.kind == "pronoun"
+    assert result.question == "Can it be chained?"
+    assert result.rewritten == "Can Ash Blossom be chained?"
+    assert result.fallback is False
+    assert result.error is None
+    assert result.raw.first_relevant_rank is None
+    assert result.rewrite.first_relevant_rank == 1
+
+
+def test_run_followup_eval_uses_a_fresh_conversation_per_case(tmp_path: Path) -> None:
+    provider = ConvProvider()
+    results, _, made = run_fu(tmp_path, provider)
+    assert made == [2]
+    # The second case's rewrite sees its own two history turns, not the first case's.
+    second = provider.rewrite_inputs[-1]
+    assert second.count("Q: ") == 2
+    assert [r.rewritten for r in results] == ["Can it be chained?", "What does Solemn cost?"]
+
+
+def test_run_followup_eval_passes_k_and_sources(tmp_path: Path) -> None:
+    provider = ConvProvider()
+    _, searcher, _ = run_fu(
+        tmp_path, provider, [ASH_FU], per_source=2, sources=["card_rulings", "rulebook"]
+    )
+    # The last two searches are the raw and rewritten follow-up (history goes via the Answerer).
+    assert [c["per_source"] for c in searcher.calls[-2:]] == [2, 2]
+    assert [c["sources"] for c in searcher.calls[-2:]] == [["card_rulings", "rulebook"]] * 2
+
+
+def test_run_followup_eval_skips_cases_without_labels_in_sources(tmp_path: Path) -> None:
+    provider = ConvProvider()
+    results, searcher, made = run_fu(tmp_path, provider, sources=["card_rulings"])
+    assert [r.case_id for r in results] == ["fu-ash"]
+    assert made == [1]
+
+
+def test_run_followup_eval_records_rewrite_error_and_continues(tmp_path: Path) -> None:
+    provider = ConvProvider({"What does Solemn cost?": LLMError("timeout")})
+    results, _, _ = run_fu(tmp_path, provider)
+    ok, failed = results
+    assert failed.error == "timeout"
+    assert failed.rewritten == "What does Solemn cost?"
+    assert failed.raw.hits  # the raw follow-up is still searched
+    assert failed.rewrite.hits == []
+    assert failed.rewrite.first_relevant_rank is None
+    assert ok.error is None
+
+
+def test_run_followup_eval_records_history_answer_error(tmp_path: Path) -> None:
+    provider = ConvProvider(answers={"What does Ash do?": LLMError("rate limited")})
+    results, _, _ = run_fu(tmp_path, provider, [ASH_FU])
+    assert results[0].error == "rate limited"
+    assert ("rewrite", "Can it be chained?") not in provider.log
+
+
+def test_run_followup_eval_auth_error_propagates(tmp_path: Path) -> None:
+    provider = ConvProvider({"Can it be chained?": LLMAuthError("401")})
+    with pytest.raises(LLMAuthError):
+        run_fu(tmp_path, provider)
+
+
+def test_run_followup_eval_records_fallback(tmp_path: Path) -> None:
+    provider = ConvProvider({"Can it be chained?": "   "})
+    results, _, _ = run_fu(tmp_path, provider, [ASH_FU])
+    assert results[0].fallback is True
+    assert results[0].rewritten == "Can it be chained?"
+    assert results[0].error is None
+
+
+def _ranked(rank: int | None) -> RetrievalResult:
+    """One expected label, found at `rank` (None: not found)."""
+    label = GoldLabel("card_text", "X")
+    hits: list[tuple[Source, str, bool]] = [("rulebook", "Other", False)] * ((rank or 1) - 1)
+    if rank is None:
+        return RetrievalResult("x", hits, [], [label], None)
+    return RetrievalResult("x", [*hits, ("card_text", "X", True)], [label], [], rank)
+
+
+def _fu_result(kind: str, raw_rank: int | None, rewrite_rank: int | None) -> FollowupResult:
+    return FollowupResult(
+        "fu-" + kind, kind, "q", "q", False, _ranked(raw_rank), _ranked(rewrite_rank)
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "raw_rank", "rewrite_rank", "lost"),
+    [
+        ("switch", 1, 2, True),
+        ("standalone", 1, None, True),
+        ("standalone", 2, 1, False),
+        ("switch", 1, 1, False),
+        ("switch", None, None, False),
+        ("pronoun", 1, None, False),  # only switch/standalone cases count
+        ("ellipsis", 1, 3, False),
+    ],
+)
+def test_rank_losses(kind: str, raw_rank: int | None, rewrite_rank: int | None, lost: bool) -> None:
+    result = _fu_result(kind, raw_rank, rewrite_rank)
+    assert rank_losses([result]) == (["fu-" + kind] if lost else [])
+
+
+def test_rank_losses_leaves_out_failed_cases() -> None:
+    result = replace(_fu_result("switch", 1, None), error="timeout")
+    assert rank_losses([result]) == []
+
+
+def test_rank_losses_counts_a_label_dropping_out() -> None:
+    label_a, label_b = GoldLabel("card_text", "A"), GoldLabel("card_rulings", "B")
+    raw = RetrievalResult(
+        "x", [("card_text", "A", True), ("card_rulings", "B", True)], [label_a, label_b], [], 1
+    )
+    rewrite = RetrievalResult("x", [("card_text", "A", True)], [label_a], [label_b], 1)
+    result = FollowupResult("fu-s", "standalone", "q", "q", False, raw, rewrite)
+    assert rank_losses([result]) == ["fu-s"]
+
+
+def test_followup_metrics_raw_and_rewrite(tmp_path: Path) -> None:
+    provider = ConvProvider(
+        {"Can it be chained?": "Can Ash Blossom be chained?"},
+    )
+    results, _, _ = run_fu(tmp_path, provider)
+    metrics = followup_metrics(results)
+    assert metrics["raw"]["hit_rate"] == 0.5
+    assert metrics["raw"]["mrr"] == 0.25
+    assert metrics["rewrite"]["hit_rate"] == 1.0
+    assert metrics["rewrite"]["mrr"] == 0.75
+
+
+def test_format_followup_report(tmp_path: Path) -> None:
+    provider = ConvProvider(
+        {
+            "Can it be chained?": "Can Ash Blossom be chained?",
+            "What does Solemn cost?": "What does Solemn Judgment cost?",
+        }
+    )
+    results, _, _ = run_fu(tmp_path, provider)
+    text = format_followup_report(results, per_source=None, sources=["card_text", "card_rulings"])
+    assert text.isascii()
+    lines = text.splitlines()
+    assert lines[:4] == [
+        "Follow-ups: 2 conversations (pronoun 1, ellipsis 0, switch 1, standalone 0), "
+        "k=card_text 4, card_rulings 4, sources: card_text, card_rulings",
+        "            hit_rate 0.50  recall 0.50  mrr 0.25      (raw follow-up)",
+        "            hit_rate 0.50  recall 0.50  mrr 0.50      (rewritten)",
+        "standalone/switch rank losses: 1    rewrite fallbacks: 0    failed: 0",
+    ]
+    assert "Rank losses: fu-solemn" in lines
+    assert "Cases:" not in text
+
+
+def test_format_followup_report_lists_fallbacks_failures_and_skipped(tmp_path: Path) -> None:
+    provider = ConvProvider({"Can it be chained?": "", "What does Solemn cost?": LLMError("boom")})
+    results, _, _ = run_fu(tmp_path, provider)
+    text = format_followup_report(results, per_source=2, sources=list(SOURCES), skipped=["fu-x"])
+    lines = text.splitlines()
+    assert lines[0].endswith("k=2 per source, sources: rulebook, card_text, card_rulings")
+    assert lines[3] == "standalone/switch rank losses: 0    rewrite fallbacks: 1    failed: 1"
+    assert "Rewrite fallbacks: fu-ash" in lines
+    assert "Failed: fu-solemn: boom" in lines
+    assert "Skipped (no labels in the selected sources): fu-x" in lines
+
+
+def test_format_followup_report_verbose_lists_each_case(tmp_path: Path) -> None:
+    provider = ConvProvider({"Can it be chained?": "Can Ash Blossom be chained?"})
+    results, _, _ = run_fu(tmp_path, provider)
+    lines = format_followup_report(
+        results, per_source=None, sources=list(SOURCES), verbose=True
+    ).splitlines()
+    i = lines.index("Cases:")
+    assert lines[i + 1 : i + 7] == [
+        "  fu-ash  pronoun  raw rank -  rewritten rank 1",
+        "    raw:       Can it be chained?",
+        "    rewritten: Can Ash Blossom be chained?",
+        "  fu-solemn  switch  raw rank 2  rewritten rank 2",
+        "    raw:       What does Solemn cost?",
+        "    rewritten: What does Solemn cost?",
+    ]
+
+
+def test_followup_report_to_json(tmp_path: Path) -> None:
+    provider = ConvProvider({"Can it be chained?": "Can Ash Blossom be chained?"})
+    results, _, _ = run_fu(tmp_path, provider)
+    data = followup_report_to_json(results, {"history_turns": 3})
+    assert data["meta"] == {"history_turns": 3}
+    metrics = data["metrics"]
+    assert isinstance(metrics, dict)
+    assert set(metrics) == {"raw", "rewrite"}
+    assert data["rank_losses"] == []
+    assert data["fallbacks"] == 0
+    assert data["failed"] == 0
+    cases = data["cases"]
+    assert isinstance(cases, list)
+    first = cases[0]
+    assert first["id"] == "fu-ash"
+    assert first["kind"] == "pronoun"
+    assert first["question"] == "Can it be chained?"
+    assert first["rewritten"] == "Can Ash Blossom be chained?"
+    assert first["fallback"] is False
+    assert first["error"] is None
+    assert first["raw"]["first_relevant_rank"] is None
+    assert first["rewrite"]["first_relevant_rank"] == 1
+    assert first["rewrite"]["hits"] == [
+        {"source": "card_rulings", "title": "Ash Blossom", "relevant": True}
+    ]
+    json.dumps(data)  # serializable

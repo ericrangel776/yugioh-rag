@@ -8,17 +8,24 @@ import logging
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 from yugioh_rag.answer import Answer, Answerer, source_label
 from yugioh_rag.config import Settings, load_settings, parse_max_distance
+from yugioh_rag.conversation import HISTORY_TURNS, Conversation
 from yugioh_rag.evaluation import (
+    followup_report_to_json,
+    format_followup_report,
     format_report,
+    load_followups,
     load_questions,
     report_to_json,
     run_eval,
+    run_followup_eval,
     validate_evidence,
     validate_labels,
 )
@@ -33,7 +40,15 @@ from yugioh_rag.ingestion.fetch import (
 )
 from yugioh_rag.ingestion.models import SOURCES, Source
 from yugioh_rag.ingestion.pipeline import NoSourcesError, run_ingest
-from yugioh_rag.llm import LLMAuthError, LLMConfigError, LLMError, LLMProvider, make_provider
+from yugioh_rag.llm import (
+    Completion,
+    LLMAuthError,
+    LLMConfigError,
+    LLMError,
+    LLMProvider,
+    Message,
+    make_provider,
+)
 from yugioh_rag.retrieval.embed import EmbedderError, FastEmbedder
 from yugioh_rag.retrieval.index import IndexNotFoundError, build_index, load_chunks
 from yugioh_rag.retrieval.search import (
@@ -46,6 +61,7 @@ from yugioh_rag.retrieval.search import (
 
 SNIPPET_CHARS = 240
 DEFAULT_QUESTIONS = Path("eval/questions.jsonl")
+DEFAULT_FOLLOWUPS = Path("eval/followups.jsonl")
 
 
 def _non_negative_int(value: str) -> int:
@@ -143,8 +159,20 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--questions",
         type=Path,
-        default=DEFAULT_QUESTIONS,
+        default=None,
         help=f"Questions file (default {DEFAULT_QUESTIONS.as_posix()}).",
+    )
+    evaluate.add_argument(
+        "--followups",
+        type=Path,
+        nargs="?",
+        const=DEFAULT_FOLLOWUPS,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Score follow-up questions raw vs rewritten from chat history instead (uses the "
+            f"LLM; default {DEFAULT_FOLLOWUPS.as_posix()})."
+        ),
     )
     _add_retrieval_options(evaluate)
     evaluate.add_argument(
@@ -518,7 +546,7 @@ def _git_commit() -> str | None:
 
 def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
     """Cheapest failure first: questions file, --out path, LLM config, index, labels, run."""
-    questions_path: Path = args.questions
+    questions_path: Path = args.questions or DEFAULT_QUESTIONS
     try:
         questions = load_questions(questions_path)
     except FileNotFoundError:
@@ -528,11 +556,8 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
         print(str(exc), file=sys.stderr)
         return 1
     out: Path | None = args.out
-    if out is not None:
-        problem = _unwritable_reason(out)
-        if problem is not None:
-            print(f"Cannot write {out}: {problem}", file=sys.stderr)
-            return 1
+    if not _out_writable(out):
+        return 1
     provider: LLMProvider | None = None
     if args.answers:
         try:
@@ -590,14 +615,123 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
             "git_commit": _git_commit(),
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
-        data = report_to_json(report, meta)
-        try:
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(json.dumps(data, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
-        except OSError as exc:
-            print(f"Cannot write {out}: {exc.strerror or exc}", file=sys.stderr)
-            return 1
-        print(f"Saved results to {out}")
+        return _write_results(out, report_to_json(report, meta))
+    return 0
+
+
+class _ModelRecorder:
+    """Passes calls to a provider and records the model names the API reports."""
+
+    def __init__(self, provider: LLMProvider) -> None:
+        self._provider = provider
+        self.models: set[str] = set()
+
+    @property
+    def name(self) -> str:
+        return self._provider.name
+
+    @property
+    def model(self) -> str:
+        return self._provider.model
+
+    def complete(self, messages: Sequence[Message], *, max_tokens: int = 1024) -> Completion:
+        completion = self._provider.complete(messages, max_tokens=max_tokens)
+        self.models.add(completion.model)
+        return completion
+
+
+def _cmd_eval_followups(args: argparse.Namespace, settings: Settings) -> int:
+    """Cheapest failure first: follow-ups file, --out path, LLM config, index, labels, run."""
+    path: Path = args.followups
+    try:
+        cases = load_followups(path)
+    except FileNotFoundError:
+        print(f"No follow-ups file at {path}.", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    out: Path | None = args.out
+    if not _out_writable(out):
+        return 1
+    try:
+        provider = _ModelRecorder(make_provider(settings))
+    except LLMConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    retriever = _load_retriever(settings, args)
+    if retriever is None:
+        return 1
+    sources: list[Source] | None = args.source
+    errors = validate_labels([c.target for c in cases], retriever.chunks, sources)
+    if errors:
+        print(f"Labels in {path} that match no indexed chunk:", file=sys.stderr)
+        for error in errors:
+            print(f"  {error}", file=sys.stderr)
+        return 1
+
+    def make_conversation() -> Conversation:
+        answerer = Answerer(retriever, provider, per_source=args.k, sources=sources)
+        return Conversation(answerer, provider)
+
+    try:
+        results = run_followup_eval(
+            cases, retriever, make_conversation, per_source=args.k, sources=sources
+        )
+    except LLMAuthError:
+        print(_auth_message(settings), file=sys.stderr)
+        return 1
+    except (EmbedderError, IndexReadError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    searched = [cast(Source, s) for s in SOURCES if sources is None or s in sources]
+    scored = {r.case_id for r in results}
+    skipped = [c.id for c in cases if c.id not in scored]
+    print(
+        format_followup_report(
+            results, per_source=args.k, sources=searched, skipped=skipped, verbose=args.verbose
+        )
+    )
+    if out is not None:
+        meta = {
+            "followups_file": path.as_posix(),
+            "per_source": (
+                args.k if args.k is not None else {s: DEFAULT_PER_SOURCE[s] for s in searched}
+            ),
+            "sources": searched,
+            "embed_model": settings.embed_model,
+            "max_distance": settings.max_distance,
+            "name_match": not args.no_name_match,
+            "llm_provider": settings.llm_provider,
+            "llm_model_requested": provider.model,
+            "llm_models_reported": sorted(provider.models),
+            "history_turns": HISTORY_TURNS,
+            "git_commit": _git_commit(),
+            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+        return _write_results(out, followup_report_to_json(results, meta))
+    return 0
+
+
+def _out_writable(out: Path | None) -> bool:
+    """False (error printed) when --out is given and cannot be written."""
+    if out is None:
+        return True
+    problem = _unwritable_reason(out)
+    if problem is not None:
+        print(f"Cannot write {out}: {problem}", file=sys.stderr)
+        return False
+    return True
+
+
+def _write_results(out: Path, data: dict[str, object]) -> int:
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(data, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
+    except OSError as exc:
+        print(f"Cannot write {out}: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+    print(f"Saved results to {out}")
     return 0
 
 
@@ -664,6 +798,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "chat":
         return _cmd_chat(args, settings)
     if args.command == "eval":
+        if args.followups is not None:
+            if args.questions is not None or args.answers:
+                parser.error("--followups cannot be combined with --questions or --answers")
+            return _cmd_eval_followups(args, settings)
         return _cmd_eval(args, settings)
     return _cmd_ingest(args, settings)
 

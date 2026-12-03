@@ -12,6 +12,7 @@ from tests.retrieval.test_cli_retrieval import (
 )
 from yugioh_rag import cli
 from yugioh_rag.config import Settings
+from yugioh_rag.conversation import REWRITE_PROMPT
 from yugioh_rag.ingestion.models import Chunk, Source
 from yugioh_rag.llm import Completion, LLMAuthError, LLMConfigError, LLMError, Message
 from yugioh_rag.retrieval.index import IndexNotFoundError
@@ -533,3 +534,218 @@ def test_eval_name_match_reaches_retriever_and_meta(
     assert run("--questions", str(write_questions(tmp_path)), *flag, "--out", str(out)) == 0
     assert retriever.name_match is expected
     assert json.loads(out.read_text(encoding="utf-8"))["meta"]["name_match"] is expected
+
+
+# --- eval --followups ---
+
+FOLLOWUPS = [
+    {
+        "id": "fu-ash",
+        "kind": "pronoun",
+        "history": ["What does Ash Blossom & Joyous Spring do?"],
+        "question": "Can it negate a search?",
+        "expected": [{"source": "card_rulings", "title": "Ash Blossom & Joyous Spring"}],
+        "notes": "",
+    }
+]
+
+
+def write_followups(path: Path, items: list[dict[str, Any]] = FOLLOWUPS) -> Path:  # noqa: B006
+    path.write_text("".join(json.dumps(item) + "\n" for item in items), encoding="utf-8")
+    return path
+
+
+class FollowupProvider:
+    """Rewrites "Can it negate a search?" to name Ash; answers everything else."""
+
+    name = "deepseek"
+    model = "deepseek-chat"
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.rewrite_error: Exception | None = None
+
+    def complete(self, messages: Sequence[Message], *, max_tokens: int = 1024) -> Completion:
+        self.calls += 1
+        if messages[0].content == REWRITE_PROMPT:
+            if self.rewrite_error is not None:
+                raise self.rewrite_error
+            return Completion("Can Ash negate a search?", "deepseek-flash", 50, 8)
+        return Completion("Ash negates searches [1].", "deepseek-flash", 100, 10)
+
+
+@pytest.fixture
+def fu_provider(monkeypatch: pytest.MonkeyPatch) -> FollowupProvider:
+    fake = FollowupProvider()
+    monkeypatch.setattr(cli, "make_provider", lambda settings: fake)
+    return fake
+
+
+def test_eval_followups_prints_raw_and_rewritten_metrics(
+    tmp_path: Path,
+    retriever: type[EvalRetriever],
+    fu_provider: FollowupProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = write_followups(tmp_path / "fu.jsonl")
+    assert run("--followups", str(path)) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith(
+        "Follow-ups: 1 conversations (pronoun 1, ellipsis 0, switch 0, standalone 0), k=rulebook 5"
+    )
+    assert lines[1] == "            hit_rate 0.00  recall 0.00  mrr 0.00      (raw follow-up)"
+    assert lines[2] == "            hit_rate 1.00  recall 1.00  mrr 0.50      (rewritten)"
+    assert lines[3] == "standalone/switch rank losses: 0    rewrite fallbacks: 0    failed: 0"
+    assert [c["query"] for c in retriever.calls] == [
+        "What does Ash Blossom & Joyous Spring do?",
+        "Can it negate a search?",
+        "Can Ash negate a search?",
+    ]
+
+
+def test_eval_followups_default_path(
+    tmp_path: Path,
+    retriever: type[EvalRetriever],
+    fu_provider: FollowupProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "eval").mkdir()
+    write_followups(tmp_path / "eval" / "followups.jsonl")
+    monkeypatch.chdir(tmp_path)
+    assert run("--followups") == 0
+    assert capsys.readouterr().out.startswith("Follow-ups: 1 conversations")
+
+
+def test_eval_followups_k_and_sources_reach_every_search(
+    tmp_path: Path, retriever: type[EvalRetriever], fu_provider: FollowupProvider
+) -> None:
+    path = write_followups(tmp_path / "fu.jsonl")
+    assert run("--followups", str(path), "--k", "2", "--source", "card_rulings") == 0
+    assert all(c["per_source"] == 2 for c in retriever.calls)
+    assert all(c["sources"] == ["card_rulings"] for c in retriever.calls)
+
+
+@pytest.mark.parametrize(
+    "extra", [["--answers"], ["--questions", "q.jsonl"], ["--answers", "--questions", "q.jsonl"]]
+)
+def test_eval_followups_with_answers_or_questions_exits_2(
+    tmp_path: Path,
+    retriever: type[EvalRetriever],
+    fu_provider: FollowupProvider,
+    extra: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = write_followups(tmp_path / "fu.jsonl")
+    with pytest.raises(SystemExit) as info:
+        run("--followups", str(path), *extra)
+    assert info.value.code == 2
+    assert "--followups cannot be combined with --questions or --answers" in (
+        capsys.readouterr().err
+    )
+    assert retriever.built == 0
+
+
+def test_eval_followups_config_error_exits_1_before_loading_index(
+    tmp_path: Path,
+    retriever: type[EvalRetriever],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def factory(settings: Settings) -> Any:
+        raise LLMConfigError("LLM_API_KEY is not set; add it to .env (see .env.example)")
+
+    monkeypatch.setattr(cli, "make_provider", factory)
+    assert run("--followups", str(write_followups(tmp_path / "fu.jsonl"))) == 1
+    assert "LLM_API_KEY is not set" in capsys.readouterr().err
+    assert retriever.built == 0
+
+
+def test_eval_followups_missing_file_exits_1(
+    tmp_path: Path,
+    retriever: type[EvalRetriever],
+    fu_provider: FollowupProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    missing = tmp_path / "nope.jsonl"
+    assert run("--followups", str(missing)) == 1
+    assert f"No follow-ups file at {missing}." in capsys.readouterr().err
+    assert retriever.built == 0
+
+
+def test_eval_followups_malformed_file_exits_1(
+    tmp_path: Path,
+    retriever: type[EvalRetriever],
+    fu_provider: FollowupProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = write_followups(tmp_path / "fu.jsonl", [{**FOLLOWUPS[0], "history": []}])
+    assert run("--followups", str(path)) == 1
+    assert ":1: 'history' must be a list" in capsys.readouterr().err
+    assert retriever.built == 0
+
+
+def test_eval_followups_bad_label_exits_1_before_any_llm_call(
+    tmp_path: Path,
+    retriever: type[EvalRetriever],
+    fu_provider: FollowupProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    bad = {**FOLLOWUPS[0], "expected": [{"source": "card_rulings", "title": "Ash Blosom"}]}
+    path = write_followups(tmp_path / "fu.jsonl", [bad])
+    assert run("--followups", str(path)) == 1
+    err = capsys.readouterr().err
+    assert "fu-ash: no card_rulings chunk titled 'Ash Blosom'" in err
+    assert fu_provider.calls == 0
+    assert retriever.calls == []
+
+
+def test_eval_followups_auth_error_exits_1_without_out_file(
+    tmp_path: Path,
+    retriever: type[EvalRetriever],
+    fu_provider: FollowupProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fu_provider.rewrite_error = LLMAuthError("401")
+    out = tmp_path / "run.json"
+    assert run("--followups", str(write_followups(tmp_path / "fu.jsonl")), "--out", str(out)) == 1
+    assert "deepseek rejected LLM_API_KEY." in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_eval_followups_out_writes_json_with_meta(
+    tmp_path: Path,
+    retriever: type[EvalRetriever],
+    fu_provider: FollowupProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = write_followups(tmp_path / "fu.jsonl")
+    out = tmp_path / "runs" / "fu.json"
+    assert run("--followups", str(path), "--out", str(out)) == 0
+    assert f"Saved results to {out}" in capsys.readouterr().out
+    data = json.loads(out.read_text(encoding="utf-8"))
+    meta = data["meta"]
+    assert meta["followups_file"] == path.as_posix()
+    assert meta["history_turns"] == 3
+    assert meta["per_source"] == {"rulebook": 5, "card_text": 4, "card_rulings": 4}
+    assert meta["sources"] == ["rulebook", "card_text", "card_rulings"]
+    assert meta["llm_provider"] == "deepseek"
+    assert meta["llm_model_requested"] == "deepseek-chat"
+    assert meta["llm_models_reported"] == ["deepseek-flash"]
+    assert meta["git_commit"] == "abc1234"
+    assert meta["name_match"] is True
+    assert {"embed_model", "max_distance", "created_at"} <= set(meta)
+    assert data["metrics"]["rewrite"]["hit_rate"] == 1.0
+    assert data["cases"][0]["rewritten"] == "Can Ash negate a search?"
+
+
+def test_eval_followups_verbose_lists_cases(
+    tmp_path: Path,
+    retriever: type[EvalRetriever],
+    fu_provider: FollowupProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert run("--followups", str(write_followups(tmp_path / "fu.jsonl")), "--verbose") == 0
+    out = capsys.readouterr().out
+    assert "  fu-ash  pronoun  raw rank -  rewritten rank 2" in out
+    assert "    rewritten: Can Ash negate a search?" in out

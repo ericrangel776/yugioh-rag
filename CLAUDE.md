@@ -36,7 +36,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   farther than cosine distance 0.30 from the query are dropped (`YUGIOH_RAG_MAX_DISTANCE` /
   `--max-distance`, `off` disables). Cards named exactly in the question replace the other card_text/card_rulings hits and skip the cutoff
   (`retrieval/card_names.py`; `--no-name-match` disables). Which of a named card's chunks are
-  kept is decided by vector + BM25 ranks computed among that card's chunks only.
+  kept is decided by vector + BM25 ranks computed among that card's chunks only. The merged list
+  puts named-card hits first, then groups by source (rulebook, card_rulings, card_text;
+  `MERGE_ORDER`), RRF order within each source.
 - LLM provider: DeepSeek via the `openai` SDK, behind `llm.LLMProvider`. Config and keys come
   from env vars or `./.env` (see `.env.example`).
 

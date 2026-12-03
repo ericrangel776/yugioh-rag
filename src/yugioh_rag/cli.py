@@ -19,6 +19,7 @@ from yugioh_rag.evaluation import (
     load_questions,
     report_to_json,
     run_eval,
+    validate_evidence,
     validate_labels,
 )
 from yugioh_rag.ingestion.fetch import (
@@ -547,6 +548,12 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
     if errors:
         print(f"Labels in {questions_path} that match no indexed chunk:", file=sys.stderr)
         for error in errors:
+            print(f"  {error}", file=sys.stderr)
+        return 1
+    evidence_errors = validate_evidence(questions, retriever.chunks)
+    if evidence_errors:
+        print(f"Evidence in {questions_path} that no indexed chunk contains:", file=sys.stderr)
+        for error in evidence_errors:
             print(f"  {error}", file=sys.stderr)
         return 1
 

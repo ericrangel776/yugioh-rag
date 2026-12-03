@@ -318,6 +318,34 @@ def test_eval_bad_label_exits_1_without_searching(
     assert retriever.calls == []
 
 
+def test_eval_evidence_in_no_chunk_exits_1_without_searching(
+    tmp_path: Path, retriever: type[EvalRetriever], capsys: pytest.CaptureFixture[str]
+) -> None:
+    typo = {**QUESTIONS[1], "evidence": ["Ash negates a serch"]}
+    assert run("--questions", str(write_questions(tmp_path, [typo]))) == 1
+    err = capsys.readouterr().err
+    assert "Evidence in " in err
+    assert "ash-search: evidence not in any chunk: 'Ash negates a serch'" in err
+    assert retriever.calls == []
+
+
+def test_eval_prints_evidence_line(
+    tmp_path: Path, retriever: type[EvalRetriever], capsys: pytest.CaptureFixture[str]
+) -> None:
+    item = {**QUESTIONS[1], "evidence": ["ash negates a search"]}
+    assert run("--questions", str(write_questions(tmp_path, [item]))) == 0
+    assert "evidence       1/1 found" in capsys.readouterr().out.splitlines()
+
+
+def test_eval_with_source_prints_evidence_na(
+    tmp_path: Path, retriever: type[EvalRetriever], capsys: pytest.CaptureFixture[str]
+) -> None:
+    item = {**QUESTIONS[1], "evidence": ["ash negates a search"]}
+    path = str(write_questions(tmp_path, [item]))
+    assert run("--questions", path, "--source", "card_rulings") == 0
+    assert "evidence       n/a (--source)" in capsys.readouterr().out.splitlines()
+
+
 def test_eval_answers_without_key_exits_1_before_loading_index(
     tmp_path: Path,
     retriever: type[EvalRetriever],

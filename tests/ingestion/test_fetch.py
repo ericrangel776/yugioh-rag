@@ -1,6 +1,7 @@
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -8,9 +9,13 @@ import pytest
 from tests.conftest import load_fixture
 from yugioh_rag.config import Settings
 from yugioh_rag.ingestion.fetch import (
+    BATCH_SIZE,
+    RULINGS_PREFIX,
     FetchError,
+    fetch_all_rulings,
     fetch_card_db,
     fetch_rulings,
+    list_rulings_pages,
     make_client,
     select_card_names,
 )
@@ -229,3 +234,208 @@ def test_select_names_file_wins_and_skips_comments_and_blanks(
     names_file.write_text("# my cards\n\n  Gamma  \nUnknown Card\n\n# end\n", encoding="utf-8")
     assert select_card_names(cardinfo, 1, names_file) == ["Gamma", "Unknown Card"]
     assert "Unknown Card" in caplog.text
+
+
+# --- fetch --all-rulings: list namespace 3008, then batch-fetch revisions ---
+
+
+def title(card: str) -> str:
+    return f"{RULINGS_PREFIX}{card}"
+
+
+def revisions_page(page_title: str, content: str = "* A ruling.") -> dict[str, Any]:
+    return {"title": page_title, "revisions": [{"slots": {"main": {"content": content}}}]}
+
+
+class FakeWiki:
+    """MockTransport handler: serves an allpages listing and prop=revisions batches."""
+
+    def __init__(self, cards: list[str], page_size: int = 500) -> None:
+        self.titles = [title(c) for c in cards]
+        self.page_size = page_size
+        self.requests: list[httpx.Request] = []
+        self.batches: list[list[str]] = []
+        self.overrides: dict[str, dict[str, Any] | None] = {}  # None = leave out of response
+        self.fail_titles: set[str] = set()  # a batch holding any of these answers 500
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        params = request.url.params
+        if params.get("list") == "allpages":
+            start = int(params.get("apcontinue", "0"))
+            body: dict[str, Any] = {
+                "query": {
+                    "allpages": [
+                        {"ns": 3008, "title": t}
+                        for t in self.titles[start : start + self.page_size]
+                    ]
+                }
+            }
+            if start + self.page_size < len(self.titles):
+                body["continue"] = {"apcontinue": str(start + self.page_size), "continue": "-||"}
+            return httpx.Response(200, json=body)
+        assert params["prop"] == "revisions"
+        titles = params["titles"].split("|")
+        self.batches.append(titles)
+        if self.fail_titles.intersection(titles):
+            return httpx.Response(500)
+        pages = []
+        for t in titles:
+            page = self.overrides.get(t, revisions_page(t))
+            if page is not None:
+                pages.append(page)
+        return httpx.Response(200, json={"query": {"pages": pages}})
+
+
+def cards(n: int) -> list[str]:
+    return [f"Card {i:03d}" for i in range(n)]
+
+
+def test_listing_follows_continue_and_filters_namespace() -> None:
+    wiki = FakeWiki(cards(5), page_size=3)
+    titles = list_rulings_pages(client_for(wiki), delay=1.0, sleep=FakeSleep())
+    assert titles == [title(c) for c in cards(5)]
+    assert len(wiki.requests) == 2
+    first, second = (r.url.params for r in wiki.requests)
+    assert first["apnamespace"] == "3008"
+    assert first["apfilterredir"] == "nonredirects"
+    assert "apcontinue" not in first
+    assert second["apcontinue"] == "3" and second["continue"] == "-||"
+    assert second["apnamespace"] == "3008"
+
+
+def test_listing_removes_duplicates_in_order() -> None:
+    wiki = FakeWiki(["B", "A", "B"])
+    assert list_rulings_pages(client_for(wiki), delay=0, sleep=FakeSleep()) == [
+        title("B"),
+        title("A"),
+    ]
+
+
+def test_listing_bad_shape_raises() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"query": {}})
+
+    with pytest.raises(FetchError):
+        list_rulings_pages(client_for(handler), delay=0, sleep=FakeSleep())
+
+
+def test_listing_failure_propagates_and_writes_nothing(raw_dir: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500)
+
+    with pytest.raises(FetchError):
+        fetch_all_rulings(client_for(handler), raw_dir, sleep=FakeSleep())
+    assert not (raw_dir / "rulings").exists()
+
+
+def test_120_titles_fetch_in_three_batches(raw_dir: Path) -> None:
+    wiki = FakeWiki(cards(120))
+    report = fetch_all_rulings(client_for(wiki), raw_dir, sleep=FakeSleep())
+    assert [len(b) for b in wiki.batches] == [50, 50, 20]
+    assert wiki.batches[0][:2] == [title("Card 000"), title("Card 001")]
+    assert (report.listed, report.fetched, report.cached, report.missing) == (120, 120, 0, 0)
+    assert report.failed == []
+    assert BATCH_SIZE == 50
+
+
+def test_batch_titles_are_joined_with_pipes(raw_dir: Path) -> None:
+    wiki = FakeWiki(["A", "B"])
+    fetch_all_rulings(client_for(wiki), raw_dir, sleep=FakeSleep())
+    params = wiki.requests[-1].url.params
+    assert params["titles"] == "Card Rulings:A|Card Rulings:B"
+    assert (params["rvprop"], params["rvslots"]) == ("content", "main")
+
+
+def test_record_matches_per_card_shape(raw_dir: Path) -> None:
+    fetch_rulings(client_for(rulings_ok), [ASH], raw_dir, sleep=FakeSleep())
+    per_card = json.loads(rulings_file(raw_dir, ASH).read_text(encoding="utf-8"))
+
+    wiki = FakeWiki([ASH])
+    fetch_all_rulings(client_for(wiki), raw_dir, refresh=True, sleep=FakeSleep())
+    batched = json.loads(rulings_file(raw_dir, ASH).read_text(encoding="utf-8"))
+
+    assert batched.keys() == per_card.keys()
+    assert batched["card"] == per_card["card"] == ASH
+    assert batched["page"] == per_card["page"]
+    assert batched["url"] == per_card["url"]
+    assert batched["missing"] is False
+    assert batched["wikitext"] == "* A ruling."
+    assert batched["fetched_at"].endswith("Z")
+
+
+def test_cached_files_are_not_requested(raw_dir: Path) -> None:
+    fetch_all_rulings(client_for(FakeWiki(["A", "B"])), raw_dir, sleep=FakeSleep())
+    wiki = FakeWiki(["A", "B", "C"])
+    report = fetch_all_rulings(client_for(wiki), raw_dir, sleep=FakeSleep())
+    assert wiki.batches == [[title("C")]]
+    assert (report.listed, report.fetched, report.cached) == (3, 1, 2)
+
+
+def test_files_from_per_card_fetch_count_as_cached(raw_dir: Path) -> None:
+    fetch_rulings(client_for(rulings_ok), [ASH], raw_dir, sleep=FakeSleep())
+    wiki = FakeWiki([ASH])
+    report = fetch_all_rulings(client_for(wiki), raw_dir, sleep=FakeSleep())
+    assert wiki.batches == []
+    assert report.cached == 1
+
+
+def test_refresh_requests_cached_files(raw_dir: Path) -> None:
+    fetch_all_rulings(client_for(FakeWiki(["A"])), raw_dir, sleep=FakeSleep())
+    wiki = FakeWiki(["A"])
+    report = fetch_all_rulings(client_for(wiki), raw_dir, refresh=True, sleep=FakeSleep())
+    assert wiki.batches == [[title("A")]]
+    assert (report.fetched, report.cached) == (1, 0)
+
+
+def test_missing_page_writes_missing_record(raw_dir: Path) -> None:
+    wiki = FakeWiki(["Gone"])
+    wiki.overrides[title("Gone")] = {"title": title("Gone"), "missing": True}
+    report = fetch_all_rulings(client_for(wiki), raw_dir, sleep=FakeSleep())
+    assert (report.missing, report.fetched, report.failed) == (1, 0, [])
+    record = json.loads(rulings_file(raw_dir, "Gone").read_text(encoding="utf-8"))
+    assert record["missing"] is True and record["wikitext"] == ""
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        {"title": title("Bad"), "invalid": True, "invalidreason": "x"},
+        {"title": title("Bad")},  # no revisions: the response was cut short
+        None,  # absent from the response
+    ],
+    ids=["invalid", "no-content", "absent"],
+)
+def test_unusable_page_is_failed_and_not_written(raw_dir: Path, page: Any) -> None:
+    wiki = FakeWiki(["Bad", "Good"])
+    wiki.overrides[title("Bad")] = page
+    report = fetch_all_rulings(client_for(wiki), raw_dir, sleep=FakeSleep())
+    assert report.failed == ["Bad"]
+    assert report.fetched == 1
+    assert not rulings_file(raw_dir, "Bad").exists()
+    assert rulings_file(raw_dir, "Good").exists()
+
+
+def test_failed_batch_marks_its_cards_and_next_batch_runs(raw_dir: Path) -> None:
+    wiki = FakeWiki(cards(60))
+    wiki.fail_titles = {title("Card 007")}
+    report = fetch_all_rulings(client_for(wiki), raw_dir, delay=1.0, sleep=FakeSleep())
+    assert report.failed == cards(50)
+    assert len(wiki.batches) == 5  # first batch tried 4 times (3 retries), then the second
+    assert report.fetched == 10
+    assert not rulings_file(raw_dir, "Card 000").exists()
+    assert rulings_file(raw_dir, "Card 050").exists()
+
+
+def test_sleeps_between_every_request(raw_dir: Path) -> None:
+    wiki = FakeWiki(cards(60), page_size=40)
+    sleep = FakeSleep()
+    fetch_all_rulings(client_for(wiki), raw_dir, delay=1.0, sleep=sleep)
+    assert len(wiki.requests) == 4  # 2 listing + 2 batches
+    assert sleep.calls == [1.0, 1.0, 1.0]
+
+
+def test_no_sleep_when_delay_is_zero(raw_dir: Path) -> None:
+    sleep = FakeSleep()
+    fetch_all_rulings(client_for(FakeWiki(cards(3))), raw_dir, delay=0, sleep=sleep)
+    assert sleep.calls == []

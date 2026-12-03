@@ -6,23 +6,28 @@ Named `evaluation` so it does not shadow the `eval` builtin.
 import difflib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Literal, cast
 
 from yugioh_rag.answer import NO_CONTEXT_ANSWER, Answer, Answerer, Searcher
+from yugioh_rag.conversation import Conversation
 from yugioh_rag.ingestion.models import SOURCES, Chunk, Source
 from yugioh_rag.llm import LLMAuthError, LLMError
 from yugioh_rag.retrieval.search import DEFAULT_PER_SOURCE, Hit
 
 Verdict = Literal["yes", "no"]
+FollowupKind = Literal["pronoun", "ellipsis", "switch", "standalone"]
+FOLLOWUP_KINDS: tuple[FollowupKind, ...] = ("pronoun", "ellipsis", "switch", "standalone")
 Metrics = dict[str, float | int | None]
 
 _ID_RE = re.compile(r"[a-z0-9-]+")
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _KEYS = frozenset({"id", "question", "expected", "verdict", "notes", "evidence"})
 _LABEL_KEYS = frozenset({"source", "title"})
+_FOLLOWUP_KEYS = frozenset({"id", "kind", "history", "question", "expected", "notes"})
+_MAX_FOLLOWUP_HISTORY = 3
 # Markdown marks, ASCII and curly quotes, and whitespace that may open an answer.
 _LEADING_JUNK = "*_#>\"'`“”‘’ \t\r\n"
 _FIRST_WORD_RE = re.compile(r"[a-z0-9']+")
@@ -88,12 +93,7 @@ def _parse_label(raw: object) -> GoldLabel:
     return GoldLabel(cast(Source, source), title)
 
 
-def _parse_question(data: object, seen: set[str]) -> EvalQuestion:
-    if not isinstance(data, dict):
-        raise ValueError("each line must be a JSON object")
-    unknown = sorted(set(data) - _KEYS)
-    if unknown:
-        raise ValueError(f"unknown key(s): {', '.join(unknown)}")
+def _parse_id(data: dict[str, object], seen: set[str]) -> str:
     qid = data.get("id")
     if not isinstance(qid, str) or not qid.strip():
         raise ValueError("missing or blank 'id'")
@@ -101,6 +101,16 @@ def _parse_question(data: object, seen: set[str]) -> EvalQuestion:
         raise ValueError(f"id {qid!r} must match [a-z0-9-]+")
     if qid in seen:
         raise ValueError(f"duplicate id {qid!r}")
+    return qid
+
+
+def _parse_question(data: object, seen: set[str]) -> EvalQuestion:
+    if not isinstance(data, dict):
+        raise ValueError("each line must be a JSON object")
+    unknown = sorted(set(data) - _KEYS)
+    if unknown:
+        raise ValueError(f"unknown key(s): {', '.join(unknown)}")
+    qid = _parse_id(data, seen)
     question = data.get("question")
     if not isinstance(question, str) or not question.strip():
         raise ValueError("missing or blank 'question'")
@@ -538,10 +548,14 @@ def _answer_failures(check: AnswerCheck) -> list[str]:
 
 
 def _k_label(report: EvalReport) -> str:
+    return _k_text(report.per_source, report.sources)
+
+
+def _k_text(per_source: int | None, sources: Sequence[Source]) -> str:
     """`k=4 per source` for a fixed k, else the per-source defaults of the searched sources."""
-    if report.per_source is not None:
-        return f"k={report.per_source} per source"
-    return "k=" + ", ".join(f"{s} {DEFAULT_PER_SOURCE[s]}" for s in report.sources)
+    if per_source is not None:
+        return f"k={per_source} per source"
+    return "k=" + ", ".join(f"{s} {DEFAULT_PER_SOURCE[s]}" for s in sources)
 
 
 def format_report(report: EvalReport, *, verbose: bool = False) -> str:
@@ -648,4 +662,251 @@ def report_to_json(report: EvalReport, meta: Mapping[str, object]) -> dict[str, 
         "source_metrics": dict(report.source_metrics()),
         "skipped": list(report.skipped),
         "questions": questions,
+    }
+
+
+# --- follow-up eval ---
+
+
+@dataclass(frozen=True)
+class FollowupCase:
+    id: str
+    kind: FollowupKind
+    history: tuple[str, ...]
+    target: EvalQuestion  # id, the follow-up text, expected labels
+
+
+def _parse_followup(data: object, seen: set[str]) -> FollowupCase:
+    if not isinstance(data, dict):
+        raise ValueError("each line must be a JSON object")
+    unknown = sorted(set(data) - _FOLLOWUP_KEYS)
+    if unknown:
+        raise ValueError(f"unknown key(s): {', '.join(unknown)}")
+    qid = _parse_id(data, seen)
+    kind = data.get("kind")
+    if kind not in FOLLOWUP_KINDS:
+        raise ValueError(f"kind must be one of: {', '.join(FOLLOWUP_KINDS)}, got {kind!r}")
+    history = data.get("history")
+    if (
+        not isinstance(history, list)
+        or not 1 <= len(history) <= _MAX_FOLLOWUP_HISTORY
+        or not all(isinstance(h, str) and h.strip() for h in history)
+    ):
+        raise ValueError(
+            f"'history' must be a list of 1-{_MAX_FOLLOWUP_HISTORY} non-blank questions"
+        )
+    question = data.get("question")
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("missing or blank 'question'")
+    raw_expected = data.get("expected")
+    if not isinstance(raw_expected, list) or not raw_expected:
+        raise ValueError("'expected' must be a non-empty list of labels")
+    expected = tuple(_parse_label(item) for item in raw_expected)
+    notes = data.get("notes", "")
+    if not isinstance(notes, str):
+        raise ValueError("'notes' must be a string")
+    target = EvalQuestion(qid, question, expected, notes=notes)
+    return FollowupCase(qid, cast(FollowupKind, kind), tuple(history), target)
+
+
+def load_followups(path: Path) -> list[FollowupCase]:
+    """Read a follow-ups JSONL file. Any bad line raises ValueError("path:line: reason")."""
+    text = path.read_text(encoding="utf-8-sig")  # FileNotFoundError propagates
+    cases: list[FollowupCase] = []
+    seen: set[str] = set()
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path}:{lineno}: invalid JSON: {exc.msg}") from exc
+        try:
+            case = _parse_followup(data, seen)
+        except ValueError as exc:
+            raise ValueError(f"{path}:{lineno}: {exc}") from exc
+        seen.add(case.id)
+        cases.append(case)
+    if not cases:
+        raise ValueError(f"{path}: no follow-up conversations")
+    return cases
+
+
+@dataclass(frozen=True)
+class FollowupResult:
+    case_id: str
+    kind: str
+    question: str  # the follow-up as typed
+    rewritten: str  # what the rewrite searched with (the typed question on fallback or error)
+    fallback: bool
+    raw: RetrievalResult  # search with the follow-up as typed
+    rewrite: RetrievalResult  # search with the rewritten question; a miss when `error` is set
+    error: str | None = None  # LLMError while answering the history or rewriting
+
+
+def run_followup_eval(
+    cases: Sequence[FollowupCase],
+    searcher: Searcher,
+    make_conversation: Callable[[], Conversation],
+    *,
+    per_source: int | None = None,
+    sources: Sequence[Source] | None = None,
+) -> list[FollowupResult]:
+    """Fresh Conversation per case; ask() each history question (live answers), then
+    rewrite() the follow-up and search both texts. LLMAuthError propagates; another LLMError
+    marks that case failed (its rewrite counts as a miss) and the run goes on.
+
+    Cases with no label in the searched sources are left out, as `run_eval` skips them.
+    """
+    searched = [cast(Source, s) for s in SOURCES if sources is None or s in sources]
+    results: list[FollowupResult] = []
+    for case in cases:
+        labels = tuple(lb for lb in case.target.expected if lb.source in searched)
+        if not labels:
+            continue
+        target = replace(case.target, expected=labels)
+        question = target.question
+        conversation = make_conversation()
+        error: str | None = None
+        rewritten, fallback = question, False
+        try:
+            for previous in case.history:
+                conversation.ask(previous)
+            rewrite = conversation.rewrite(question)
+            rewritten, fallback = rewrite.question, rewrite.fallback
+        except LLMAuthError:
+            raise
+        except LLMError as exc:
+            error = str(exc)
+        raw_hits = searcher.search(question, per_source=per_source, sources=sources)
+        rewrite_hits = (
+            []
+            if error is not None
+            else searcher.search(rewritten, per_source=per_source, sources=sources)
+        )
+        results.append(
+            FollowupResult(
+                case.id,
+                case.kind,
+                question,
+                rewritten,
+                fallback,
+                score_retrieval(target, raw_hits, score_evidence=False),
+                score_retrieval(target, rewrite_hits, score_evidence=False),
+                error,
+            )
+        )
+    return results
+
+
+def followup_metrics(results: Sequence[FollowupResult]) -> dict[str, Metrics]:
+    return {
+        "raw": _ranking_metrics([r.raw for r in results], None),
+        "rewrite": _ranking_metrics([r.rewrite for r in results], None),
+    }
+
+
+def rank_losses(results: Sequence[FollowupResult]) -> list[str]:
+    """Ids of switch/standalone cases the rewrite hurt: the first relevant hit ranks lower or
+    is gone, or an expected label found raw is no longer found. Failed cases are counted
+    separately (`error`), not here."""
+    lost: list[str] = []
+    for r in results:
+        if r.kind not in ("switch", "standalone") or r.error is not None:
+            continue
+        if r.raw.first_relevant_rank is None:
+            continue
+        raw_rank = r.raw.first_relevant_rank
+        new_rank = r.rewrite.first_relevant_rank
+        dropped = not set(r.raw.found) <= set(r.rewrite.found)
+        if new_rank is None or new_rank > raw_rank or dropped:
+            lost.append(r.case_id)
+    return lost
+
+
+def _metric_cells(metrics: Metrics) -> str:
+    return "  ".join(f"{key} {_fmt(metrics.get(key))}" for key in ("hit_rate", "recall", "mrr"))
+
+
+def _rank_text(result: RetrievalResult) -> str:
+    return str(result.first_relevant_rank) if result.first_relevant_rank is not None else "-"
+
+
+def format_followup_report(
+    results: Sequence[FollowupResult],
+    *,
+    per_source: int | None,
+    sources: Sequence[Source],
+    skipped: Sequence[str] = (),
+    verbose: bool = False,
+) -> str:
+    """Plain-ASCII summary: raw vs rewritten metrics, then losses, fallbacks and failures."""
+    metrics = followup_metrics(results)
+    kinds = ", ".join(f"{k} {sum(r.kind == k for r in results)}" for k in FOLLOWUP_KINDS)
+    losses = rank_losses(results)
+    fallbacks = [r.case_id for r in results if r.fallback]
+    failed = [r for r in results if r.error is not None]
+    indent = " " * 12
+    lines = [
+        f"Follow-ups: {len(results)} conversations ({kinds}), {_k_text(per_source, sources)}, "
+        f"sources: {', '.join(sources)}",
+        f"{indent}{_metric_cells(metrics['raw'])}      (raw follow-up)",
+        f"{indent}{_metric_cells(metrics['rewrite'])}      (rewritten)",
+        f"standalone/switch rank losses: {len(losses)}    rewrite fallbacks: {len(fallbacks)}"
+        f"    failed: {len(failed)}",
+    ]
+    if losses or fallbacks or failed or skipped:
+        lines.append("")
+    if losses:
+        lines.append(f"Rank losses: {', '.join(losses)}")
+    if fallbacks:
+        lines.append(f"Rewrite fallbacks: {', '.join(fallbacks)}")
+    lines += [f"Failed: {r.case_id}: {_snippet(r.error or '')}" for r in failed]
+    if skipped:
+        lines.append(f"Skipped (no labels in the selected sources): {', '.join(skipped)}")
+    if verbose:
+        lines += ["", "Cases:"]
+        for r in results:
+            lines += [
+                f"  {r.case_id}  {r.kind}  raw rank {_rank_text(r.raw)}  "
+                f"rewritten rank {_rank_text(r.rewrite)}",
+                f"    raw:       {_ascii(r.question)}",
+                f"    rewritten: {_ascii(r.rewritten)}",
+            ]
+    return "\n".join(lines)
+
+
+def _retrieval_json(result: RetrievalResult) -> dict[str, object]:
+    return {
+        "first_relevant_rank": result.first_relevant_rank,
+        "label_recall": result.label_recall,
+        "found": [asdict(lb) for lb in result.found],
+        "missing": [asdict(lb) for lb in result.missing],
+        "hits": [{"source": s, "title": t, "relevant": rel} for s, t, rel in result.hits],
+    }
+
+
+def followup_report_to_json(
+    results: Sequence[FollowupResult], meta: Mapping[str, object]
+) -> dict[str, object]:
+    """JSON-ready dict: run metadata, raw/rewrite metrics, and one entry per case."""
+    return {
+        "meta": dict(meta),
+        "metrics": followup_metrics(results),
+        "rank_losses": rank_losses(results),
+        "fallbacks": sum(r.fallback for r in results),
+        "failed": sum(r.error is not None for r in results),
+        "cases": [
+            {
+                "id": r.case_id,
+                "kind": r.kind,
+                "question": r.question,
+                "rewritten": r.rewritten,
+                "fallback": r.fallback,
+                "error": r.error,
+                "raw": _retrieval_json(r.raw),
+                "rewrite": _retrieval_json(r.rewrite),
+            }
+            for r in results
+        ],
     }

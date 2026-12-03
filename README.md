@@ -164,7 +164,7 @@ uv run yugioh-rag index                  # embed into data/index/ (downloads the
 # 2. Use it
 uv run yugioh-rag search "Can I chain to a Counter Trap?"     # retrieval only, no LLM
 uv run yugioh-rag ask "Can Monster Tokens be used as Xyz Material?"
-uv run yugioh-rag chat                   # question loop; each question is standalone
+uv run yugioh-rag chat                   # question loop; follow-ups use the last 3 questions
 uv run yugioh-rag eval                   # retrieval metrics (add --answers to check LLM answers)
 ```
 
@@ -181,7 +181,7 @@ environment variables take precedence. See `.env.example`.
 | variable | default | purpose |
 |---|---|---|
 | `LLM_PROVIDER` | `deepseek` | which provider module to use |
-| `LLM_API_KEY` | (none) | API key, needed by `ask`, `chat` and `eval --answers` |
+| `LLM_API_KEY` | (none) | API key, needed by `ask`, `chat`, `eval --answers` and `eval --followups` |
 | `LLM_MODEL` | provider default | model name override |
 | `YUGIOH_RAG_DATA_DIR` | `data` | raw data, chunks, index and model cache |
 | `YUGIOH_RAG_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | embedding model |
@@ -196,6 +196,7 @@ src/yugioh_rag/
   cli.py          yugioh-rag console script
   config.py       the only module that reads env vars and .env
   answer.py       retrieve, prompt with numbered sources, parse citations
+  conversation.py chat history and follow-up rewriting
   evaluation.py   retrieval metrics, answer checks, reports
   ingestion/      fetch (network) and chunk (offline) the three sources
   retrieval/      embeddings, Chroma index, hybrid search, card-name matching

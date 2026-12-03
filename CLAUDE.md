@@ -11,7 +11,8 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - Lint: `uv run ruff check .` / format: `uv run ruff format .`
 - Type check: `uv run mypy`
 - Full check (also run by the stop hook): `uv run ruff check . && uv run mypy && uv run pytest -q`
-- Fetch raw data (network): `uv run yugioh-rag fetch [--limit N] [--cards FILE] [--refresh] [--skip-cards]`
+- Fetch raw data (network): `uv run yugioh-rag fetch [--limit N | --cards FILE | --all-rulings] [--refresh] [--skip-cards]`
+  (`--all-rulings` downloads every Yugipedia rulings page, ~7.9k, 50 per request, ~5 min)
 - Build chunks (offline): `uv run yugioh-rag ingest [--rulebook PATH] [--rulebook-edition N] [--out PATH]`
   -> `data/processed/chunks.jsonl`. The rulebook PDF is placed by hand at `data/raw/rulebook.pdf`.
 - Build/update the search index: `uv run yugioh-rag index [--chunks PATH] [--rebuild]`

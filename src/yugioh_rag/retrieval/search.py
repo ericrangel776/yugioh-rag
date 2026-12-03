@@ -114,11 +114,13 @@ class Retriever:
         # Card names written in a question -> that card's chunks, per named source.
         self._name_index: CardNameIndex | None = None
         self._named_ids: dict[tuple[str, str], list[str]] = {}
+        self._named_tokens: dict[str, list[str]] = {}  # chunk id -> BM25 tokens
         if name_match:
             named = [c for c in chunks if c.source in NAMED_SOURCES]
             self._name_index = CardNameIndex(c.title for c in named)
             for c in named:
                 self._named_ids.setdefault((c.source, normalize_name(c.title)), []).append(c.id)
+                self._named_tokens[c.id] = tokenize(c.title + " " + c.text)
 
     @property
     def chunks(self) -> tuple[Chunk, ...]:
@@ -177,6 +179,32 @@ class Retriever:
         order = sorted(range(len(ids)), key=lambda i: (-float(scores[i]), ids[i]))
         return [ids[i] for i in order[: self._candidates] if float(scores[i]) > 0]
 
+    def _rank_named(
+        self,
+        query_vec: list[float],
+        tokens: list[str],
+        named: list[str],
+        distance: dict[str, float],
+    ) -> list[str]:
+        """`named` ordered by RRF of vector distance and BM25, both computed among `named` only.
+
+        Global BM25 favors long chunks that repeat a card's name, which every chunk of that card
+        shares; ranking within the card lets the words that tell its chunks apart decide.
+        Distances fetched here are added to `distance` for the caller.
+        """
+        distance.update(
+            self._distances_from_embeddings(query_vec, [i for i in named if i not in distance])
+        )
+        vector = sorted(named, key=lambda i: (distance[i], i))
+        keyword: list[str] = []
+        corpus = [self._named_tokens[i] for i in named]
+        if tokens and any(corpus):  # BM25Okapi divides by the average length
+            scores = BM25Okapi(corpus).get_scores(tokens)
+            order = sorted(range(len(named)), key=lambda j: (-float(scores[j]), named[j]))
+            keyword = [named[j] for j in order if float(scores[j]) > 0]
+        local = rrf([vector, keyword])
+        return sorted(named, key=lambda i: (-local[i], i))
+
     def search(
         self, query: str, *, per_source: int | None = None, sources: Sequence[Source] | None = None
     ) -> list[Hit]:
@@ -202,8 +230,8 @@ class Retriever:
             named = list(
                 dict.fromkeys(i for n in names for i in self._named_ids.get((source, n), []))
             )
-            if named:  # only the named cards; best fused score first, unranked ones last
-                top = sorted(named, key=lambda i: (-fused.get(i, 0.0), i))[:k]
+            if named:  # only the named cards, chosen by their rank among themselves
+                top = self._rank_named(query_vec, tokens, named, distance)[:k]
             else:
                 top = sorted(fused, key=lambda i: (-fused[i], i))[:k]
             distance.update(

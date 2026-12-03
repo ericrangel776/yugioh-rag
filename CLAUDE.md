@@ -35,7 +35,8 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   card_text 4, card_rulings 4 (`DEFAULT_PER_SOURCE`); `--k N` sets N for every source. Hits
   farther than cosine distance 0.30 from the query are dropped (`YUGIOH_RAG_MAX_DISTANCE` /
   `--max-distance`, `off` disables). Cards named exactly in the question replace the other card_text/card_rulings hits and skip the cutoff
-  (`retrieval/card_names.py`; `--no-name-match` disables).
+  (`retrieval/card_names.py`; `--no-name-match` disables). Which of a named card's chunks are
+  kept is decided by vector + BM25 ranks computed among that card's chunks only.
 - LLM provider: DeepSeek via the `openai` SDK, behind `llm.LLMProvider`. Config and keys come
   from env vars or `./.env` (see `.env.example`).
 
@@ -46,7 +47,8 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - `src/yugioh_rag/answer.py` - retrieve, prompt the LLM with numbered sources, parse citations
 - `src/yugioh_rag/evaluation.py` - load labeled questions, score retrieval (hit rate, recall, MRR,
   noise), deterministic answer checks, ASCII report and JSON results
-- `eval/questions.jsonl` - hand-labeled eval questions (labels are source + title)
+- `eval/questions.jsonl` - hand-labeled eval questions (labels are source + title; optional
+  `evidence` snippets that a retrieved chunk must contain, checked when no `--source` is given)
 - `src/yugioh_rag/ingestion/` - fetch (network, `fetch.py`) and chunk (offline) the rulebook,
   card text, and card rulings; `pipeline.py` writes `chunks.jsonl`
 - `src/yugioh_rag/retrieval/` - embed, index (Chroma), and search chunks

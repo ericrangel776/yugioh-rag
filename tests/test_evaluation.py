@@ -15,11 +15,13 @@ from yugioh_rag.evaluation import (
     format_report,
     leading_verdict,
     load_questions,
+    normalize_evidence,
     normalize_title,
     report_to_json,
     run_eval,
     says_not_covered,
     score_retrieval,
+    validate_evidence,
     validate_labels,
 )
 from yugioh_rag.ingestion.models import Chunk, Source
@@ -770,3 +772,196 @@ def test_report_to_json_records_name_match_per_hit() -> None:
     )
     entry = report_to_json(report, {})["questions"][0]  # type: ignore[index]
     assert [h["name_match"] for h in entry["hits"]] == [True, False]
+
+
+# --- evidence snippets ---
+
+
+def text_hit(source: Source, title: str, text: str) -> Hit:
+    return Hit(Chunk(f"{source}-{title}-{len(text)}", source, title, text), 0.01, 1, None)
+
+
+def eq(
+    qid: str, *evidence: str, label: tuple[Source, str] = ("card_rulings", "Ghost Belle")
+) -> EvalQuestion:
+    return EvalQuestion(qid, qid + "?", (GoldLabel(*label),), evidence=tuple(evidence))
+
+
+def test_load_evidence_list(tmp_path: Path) -> None:
+    item = {**TRAP, "evidence": ["You cannot activate a Trap", "the same turn"]}
+    (question,) = load_questions(write_questions(tmp_path, item))
+    assert question.evidence == ("You cannot activate a Trap", "the same turn")
+
+
+def test_load_without_evidence_is_empty(tmp_path: Path) -> None:
+    (question,) = load_questions(write_questions(tmp_path, TRAP))
+    assert question.evidence == ()
+
+
+@pytest.mark.parametrize("bad", [[], "a sentence", ["ok", ""], ["ok", "   "], ["ok", 3], None])
+def test_load_rejects_bad_evidence(tmp_path: Path, bad: object) -> None:
+    path = write_questions(tmp_path, {**TRAP, "evidence": bad})
+    with pytest.raises(ValueError, match=r"questions\.jsonl:1: 'evidence' must be a non-empty"):
+        load_questions(path)
+
+
+def test_load_rejects_evidence_on_off_topic_question(tmp_path: Path) -> None:
+    path = write_questions(tmp_path, {**PIZZA, "evidence": ["pepperoni"]})
+    with pytest.raises(ValueError, match="evidence is not allowed on an off-topic question"):
+        load_questions(path)
+
+
+def test_normalize_evidence_ignores_case_punctuation_and_curly_quotes() -> None:
+    chunk = 'Q: Can "Ghost Belle & Haunted Mansion" be used? It can’t, during the Damage Step.'
+    assert normalize_evidence("ghost belle haunted mansion") in normalize_evidence(chunk)
+    assert normalize_evidence("It can't, during the DAMAGE step") in normalize_evidence(chunk)
+
+
+def test_normalize_evidence_matches_whole_words_only() -> None:
+    assert normalize_evidence("not") not in normalize_evidence("It cannot be activated.")
+    assert normalize_evidence("be activated") in normalize_evidence("It cannot be activated.")
+
+
+def test_score_retrieval_finds_evidence_in_any_source() -> None:
+    question = eq("a", "can be activated even during the Damage Step")
+    hits = [
+        hit("card_rulings", "Ghost Belle"),
+        text_hit("rulebook", "Damage Step", "It can be activated even during the Damage Step."),
+    ]
+    result = score_retrieval(question, hits)
+    assert result.evidence_found == ["can be activated even during the Damage Step"]
+    assert result.evidence_missing == []
+    assert result.evidence_ok is True
+
+
+def test_score_retrieval_one_missing_snippet_fails_the_question() -> None:
+    question = eq("a", "cannot be Normal Set", "face-down Special Summon")
+    hits = [text_hit("card_rulings", "Ghost Belle", "It cannot be Normal Set.")]
+    result = score_retrieval(question, hits)
+    assert result.evidence_found == ["cannot be Normal Set"]
+    assert result.evidence_missing == ["face-down Special Summon"]
+    assert result.evidence_ok is False
+
+
+def test_score_retrieval_without_evidence_is_none() -> None:
+    result = score_retrieval(eq("a"), [text_hit("card_rulings", "Ghost Belle", "anything")])
+    assert (result.evidence_found, result.evidence_missing) == ([], [])
+    assert result.evidence_ok is None
+    assert not result.evidence_unscored
+
+
+def test_score_retrieval_can_skip_evidence() -> None:
+    question = eq("a", "anything")
+    result = score_retrieval(
+        question, [text_hit("card_rulings", "Ghost Belle", "anything")], score_evidence=False
+    )
+    assert (result.evidence_found, result.evidence_missing) == ([], [])
+    assert result.evidence_unscored
+    assert result.evidence_ok is None
+
+
+EVIDENCE_SEARCH = FakeSearcher(
+    {
+        "found?": [
+            text_hit("card_rulings", "Ghost Belle", "It can be activated in the Damage Step.")
+        ],
+        "missed?": [text_hit("card_rulings", "Ghost Belle", "Q&A about Dracotail Horn.")],
+        "plain?": [hit("rulebook", "Trap Cards")],
+    }
+)
+EVIDENCE_QUESTIONS = [
+    eq("found", "activated in the Damage Step"),
+    eq("missed", "activated in the Damage Step"),
+    q("plain", ("rulebook", "Trap Cards")),
+]
+
+
+def test_run_eval_evidence_metrics() -> None:
+    m = run_eval(EVIDENCE_QUESTIONS, EVIDENCE_SEARCH).metrics()
+    assert m["evidence_questions"] == 2
+    assert m["evidence"] == 0.5
+
+
+def test_run_eval_without_evidence_questions() -> None:
+    m = run_eval(QUESTIONS, SEARCH).metrics()
+    assert m["evidence_questions"] == 0
+    assert m["evidence"] is None
+
+
+def test_run_eval_source_filter_leaves_evidence_unscored() -> None:
+    report = run_eval(EVIDENCE_QUESTIONS, EVIDENCE_SEARCH, sources=["card_rulings", "rulebook"])
+    found = report.retrieval[0]
+    assert found.evidence_unscored and found.evidence_ok is None
+    m = report.metrics()
+    assert m["evidence_questions"] == 2
+    assert m["evidence"] is None
+
+
+def test_run_eval_scoped_question_keeps_notes_and_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import yugioh_rag.evaluation as evaluation
+
+    seen: list[EvalQuestion] = []
+    original = evaluation.score_retrieval
+
+    def spy(
+        question: EvalQuestion, hits: Sequence[Hit], *, score_evidence: bool = True
+    ) -> RetrievalResult:
+        seen.append(question)
+        return original(question, hits, score_evidence=score_evidence)
+
+    monkeypatch.setattr(evaluation, "score_retrieval", spy)
+    question = EvalQuestion(
+        "found",
+        "found?",
+        (GoldLabel("card_rulings", "Ghost Belle"),),
+        "yes",
+        "a note",
+        ("activated in the Damage Step",),
+    )
+    run_eval([question], EVIDENCE_SEARCH)
+    assert seen[0].notes == "a note"
+    assert seen[0].evidence == ("activated in the Damage Step",)
+
+
+def test_format_report_evidence_line() -> None:
+    text = format_report(run_eval(EVIDENCE_QUESTIONS, EVIDENCE_SEARCH))
+    assert "evidence       1/2 found" in text.splitlines()
+
+
+def test_format_report_evidence_na_with_source_filter() -> None:
+    report = run_eval(EVIDENCE_QUESTIONS, EVIDENCE_SEARCH, sources=["card_rulings", "rulebook"])
+    assert "evidence       n/a (--source)" in format_report(report).splitlines()
+
+
+def test_format_report_no_evidence_line_without_evidence() -> None:
+    assert "evidence" not in format_report(run_eval(QUESTIONS, SEARCH))
+
+
+def test_format_report_verbose_lists_missing_evidence() -> None:
+    text = format_report(run_eval(EVIDENCE_QUESTIONS, EVIDENCE_SEARCH), verbose=True)
+    assert "    evidence missing: 'activated in the Damage Step'" in text.splitlines()
+    assert text.count("evidence missing") == 1
+
+
+def test_report_to_json_includes_evidence() -> None:
+    data = report_to_json(run_eval(EVIDENCE_QUESTIONS, EVIDENCE_SEARCH), {})
+    metrics = data["metrics"]
+    assert metrics["evidence"] == 0.5  # type: ignore[index]
+    assert metrics["evidence_questions"] == 2  # type: ignore[index]
+    found, missed, plain = data["questions"]  # type: ignore[misc]
+    assert found["evidence_found"] == ["activated in the Damage Step"]
+    assert missed["evidence_missing"] == ["activated in the Damage Step"]
+    assert plain["evidence_found"] == [] and plain["evidence_missing"] == []
+
+
+def test_validate_evidence_reports_snippets_in_no_chunk() -> None:
+    chunks = [Chunk("c1", "card_rulings", "Ghost Belle", "It can be activated in the Damage Step.")]
+    questions = [
+        eq("ok", "activated in the damage step"),
+        eq("typo", "activated in the Damge Step"),
+    ]
+    assert validate_evidence(questions, chunks) == [
+        "typo: evidence not in any chunk: 'activated in the Damge Step'"
+    ]

@@ -7,7 +7,7 @@ import difflib
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Literal, cast
 
@@ -21,7 +21,7 @@ Metrics = dict[str, float | int | None]
 
 _ID_RE = re.compile(r"[a-z0-9-]+")
 _WORD_RE = re.compile(r"[a-z0-9]+")
-_KEYS = frozenset({"id", "question", "expected", "verdict", "notes"})
+_KEYS = frozenset({"id", "question", "expected", "verdict", "notes", "evidence"})
 _LABEL_KEYS = frozenset({"source", "title"})
 # Markdown marks, ASCII and curly quotes, and whitespace that may open an answer.
 _LEADING_JUNK = "*_#>\"'`“”‘’ \t\r\n"
@@ -53,6 +53,7 @@ class EvalQuestion:
     expected: tuple[GoldLabel, ...]
     verdict: Verdict | None = None
     notes: str = ""
+    evidence: tuple[str, ...] = ()  # sentences a retrieved chunk must contain
 
     @property
     def off_topic(self) -> bool:
@@ -63,6 +64,11 @@ class EvalQuestion:
 def normalize_title(title: str) -> str:
     """Lowercase and keep only [a-z0-9]+ runs, joined by single spaces."""
     return " ".join(_WORD_RE.findall(title.lower()))
+
+
+def normalize_evidence(text: str) -> str:
+    """normalize_title padded with spaces, so `in` matches whole words only."""
+    return f" {normalize_title(text.replace('’', "'"))} "
 
 
 def _parse_label(raw: object) -> GoldLabel:
@@ -113,7 +119,19 @@ def _parse_question(data: object, seen: set[str]) -> EvalQuestion:
     notes = data.get("notes", "")
     if not isinstance(notes, str):
         raise ValueError("'notes' must be a string")
-    return EvalQuestion(qid, question, expected, cast(Verdict | None, verdict), notes)
+    evidence: tuple[str, ...] = ()
+    if "evidence" in data:
+        raw_evidence = data["evidence"]
+        if (
+            not isinstance(raw_evidence, list)
+            or not raw_evidence
+            or not all(isinstance(e, str) and e.strip() for e in raw_evidence)
+        ):
+            raise ValueError("'evidence' must be a non-empty list of strings")
+        if not expected:
+            raise ValueError("evidence is not allowed on an off-topic question")
+        evidence = tuple(raw_evidence)
+    return EvalQuestion(qid, question, expected, cast(Verdict | None, verdict), notes, evidence)
 
 
 def load_questions(path: Path) -> list[EvalQuestion]:
@@ -168,6 +186,17 @@ def validate_labels(
     return errors
 
 
+def validate_evidence(questions: Sequence[EvalQuestion], chunks: Sequence[Chunk]) -> list[str]:
+    """One error per evidence snippet that no indexed chunk contains (typos, split snippets)."""
+    texts = [normalize_evidence(chunk.text) for chunk in chunks]
+    return [
+        f"{question.id}: evidence not in any chunk: '{snippet}'"
+        for question in questions
+        for snippet in question.evidence
+        if not any(normalize_evidence(snippet) in text for text in texts)
+    ]
+
+
 # --- retrieval scoring ---
 
 
@@ -180,6 +209,16 @@ class RetrievalResult:
     first_relevant_rank: int | None  # 1-based in the returned list
     distances: list[float | None] = field(default_factory=list)  # parallel to `hits`
     name_matches: list[bool] = field(default_factory=list)  # parallel to `hits`
+    evidence_found: list[str] = field(default_factory=list)  # snippets some hit contains
+    evidence_missing: list[str] = field(default_factory=list)
+    evidence_unscored: bool = False  # the question has evidence, but the run didn't score it
+
+    @property
+    def evidence_ok(self) -> bool | None:
+        """Every snippet found; None when the question has no evidence or it wasn't scored."""
+        if self.evidence_unscored or not (self.evidence_found or self.evidence_missing):
+            return None
+        return not self.evidence_missing
 
     @property
     def off_topic(self) -> bool:
@@ -192,8 +231,13 @@ class RetrievalResult:
         return len(self.found) / total if total else None
 
 
-def score_retrieval(question: EvalQuestion, hits: Sequence[Hit]) -> RetrievalResult:
-    """A hit is relevant when its (source, normalized title) equals any expected label."""
+def score_retrieval(
+    question: EvalQuestion, hits: Sequence[Hit], *, score_evidence: bool = True
+) -> RetrievalResult:
+    """A hit is relevant when its (source, normalized title) equals any expected label.
+
+    An evidence snippet is found when any hit's text contains it (whole words, normalized).
+    """
     wanted = {(label.source, normalize_title(label.title)) for label in question.expected}
     scored: list[tuple[Source, str, bool]] = []
     matched: set[tuple[str, str]] = set()
@@ -213,7 +257,26 @@ def score_retrieval(question: EvalQuestion, hits: Sequence[Hit]) -> RetrievalRes
         (found if hit_it else missing).append(label)
     distances = [hit.distance for hit in hits]
     name_matches = [hit.name_match for hit in hits]
-    return RetrievalResult(question.id, scored, found, missing, first, distances, name_matches)
+    evidence_found: list[str] = []
+    evidence_missing: list[str] = []
+    if score_evidence:
+        texts = [normalize_evidence(hit.chunk.text) for hit in hits]
+        for snippet in question.evidence:
+            wanted_text = normalize_evidence(snippet)
+            found_it = any(wanted_text in t for t in texts)
+            (evidence_found if found_it else evidence_missing).append(snippet)
+    return RetrievalResult(
+        question.id,
+        scored,
+        found,
+        missing,
+        first,
+        distances,
+        name_matches,
+        evidence_found,
+        evidence_missing,
+        evidence_unscored=bool(question.evidence) and not score_evidence,
+    )
 
 
 # --- answer checks ---
@@ -345,6 +408,13 @@ class EvalReport:
         out["on_topic"] = len(on_topic)
         out["off_topic"] = len(off_topic)
         out["offtopic_hits"] = _mean([float(len(r.hits)) for r in off_topic])
+        with_evidence = [
+            r for r in self.retrieval if r.evidence_unscored or r.evidence_ok is not None
+        ]
+        out["evidence_questions"] = len(with_evidence)
+        out["evidence"] = _share(
+            [r.evidence_ok for r in with_evidence if r.evidence_ok is not None]
+        )
         if self.answers:
             ok = [a for a in self.answers if a.error is None]
             out["cites_expected"] = _share(
@@ -386,9 +456,10 @@ def run_eval(
         if question.expected and not labels:
             skipped.append(question.id)
             continue
-        scoped = EvalQuestion(question.id, question.question, labels, question.verdict)
+        scoped = replace(question, expected=labels)
         hits = searcher.search(question.question, per_source=per_source, sources=sources)
-        results.append(score_retrieval(scoped, hits))
+        # Snippets may sit in any source, so a --source run can't score them fairly.
+        results.append(score_retrieval(scoped, hits, score_evidence=sources is None))
         if answerer is not None:
             try:
                 answer = answerer.answer(question.question)
@@ -484,6 +555,10 @@ def format_report(report: EvalReport, *, verbose: bool = False) -> str:
     ]
     for source, sm in report.source_metrics().items():
         lines.append(_row(source, sm, ["hit_rate", "recall", "mrr", "noise"]))
+    if m["evidence_questions"]:
+        scored = [r.evidence_ok for r in report.retrieval if r.evidence_ok is not None]
+        found = f"{sum(scored)}/{len(scored)} found" if scored else "n/a (--source)"
+        lines.append(f"{'evidence':<15}{found}")
     if report.answers:
         answer_keys = ["cites_expected", "invalid_citations", "not_covered", "verdict_ok"]
         row = _row("answers", m, answer_keys)
@@ -523,6 +598,7 @@ def format_report(report: EvalReport, *, verbose: bool = False) -> str:
                 f"    [{'x' if relevant else ' '}] {source}: {_ascii(title)}"
                 for source, title, relevant in r.hits
             ]
+            lines += [f"    evidence missing: '{_ascii(s)}'" for s in r.evidence_missing]
             if r.question_id in answers:
                 check = answers[r.question_id]
                 text = check.error if check.error is not None else check.answer_text
@@ -558,6 +634,8 @@ def report_to_json(report: EvalReport, meta: Mapping[str, object]) -> dict[str, 
                 }
                 for i, (s, t, rel) in enumerate(r.hits)
             ],
+            "evidence_found": list(r.evidence_found),
+            "evidence_missing": list(r.evidence_missing),
         }
         if r.question_id in answers:
             check = asdict(answers[r.question_id])

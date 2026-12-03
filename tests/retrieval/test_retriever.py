@@ -346,3 +346,109 @@ def test_named_hits_come_first_across_sources(named_dir: Path, embedder: FakeEmb
 def test_name_match_property(named_dir: Path, embedder: FakeEmbedder) -> None:
     assert Retriever(named_dir, embedder, name_match=True).name_match is True
     assert Retriever(named_dir, embedder).name_match is False
+
+
+# --- ranking a named card's chunks among themselves ---
+
+GHOST = "Ghost Belle & Haunted Mansion"
+# Like the real page: the answer sits in a longer chunk of general rulings, while short Q&A
+# chunks repeat the card's 4-word name. Across the whole source "damage step" is common and the
+# name is rare, so global BM25 favors the Q&A chunks; among the card's own chunks the name is in
+# every chunk and "damage step" only in the answer.
+GHOST_ANSWER = Chunk(
+    "cr-ghost-0",
+    "card_rulings",
+    GHOST,
+    "Rulings for Ghost Belle & Haunted Mansion: This is a Quick Effect from the hand. It "
+    "responds to an effect that includes a bullet effect. It works even during the Damage "
+    "Step. The resolution of the previous Chain Link is negated, including any other effects.",
+)
+GHOST_QA = [
+    Chunk(
+        f"cr-ghost-{i}",
+        "card_rulings",
+        GHOST,
+        f"Ghost Belle & Haunted Mansion vs card {i}: Ghost Belle & Haunted Mansion can be "
+        "activated; Ghost Belle & Haunted Mansion negates it.",
+    )
+    for i in range(1, 6)
+]
+DAMAGE_FILLER = [
+    Chunk(
+        f"cr-other-{i}",
+        "card_rulings",
+        f"Other Card {i}",
+        f"Card {i} cannot be activated during the Damage Step.",
+    )
+    for i in range(30)
+]
+GHOST_INDEX = [GHOST_ANSWER, *GHOST_QA, *DAMAGE_FILLER]
+GHOST_QUERY = "Can Ghost Belle & Haunted Mansion be activated during the Damage Step?"
+
+
+@pytest.fixture
+def ghost_dir(tmp_path: Path, embedder: FakeEmbedder) -> Path:
+    build_index(GHOST_INDEX, embedder, tmp_path / "ghost")
+    return tmp_path / "ghost"
+
+
+def test_named_card_keeps_its_best_matching_chunk(ghost_dir: Path, embedder: FakeEmbedder) -> None:
+    retriever = Retriever(ghost_dir, embedder, name_match=True)
+    hits = retriever.search(GHOST_QUERY, per_source=4, sources=["card_rulings"])
+    assert len(hits) == 4
+    assert all(h.chunk.title == GHOST and h.name_match for h in hits)
+    assert "cr-ghost-0" in _ids(hits)
+
+
+def test_named_hits_keep_global_scores_and_order(ghost_dir: Path, embedder: FakeEmbedder) -> None:
+    retriever = Retriever(ghost_dir, embedder, name_match=True)
+    hits = retriever.search(GHOST_QUERY, per_source=4, sources=["card_rulings"])
+    unnamed = Retriever(ghost_dir, embedder).search(
+        GHOST_QUERY, per_source=40, sources=["card_rulings"]
+    )
+    global_hits = {h.chunk.id: h for h in unnamed}
+    for h in hits:
+        g = global_hits[h.chunk.id]
+        assert (h.score, h.vector_rank, h.bm25_rank) == (g.score, g.vector_rank, g.bm25_rank)
+    assert hits == sorted(hits, key=lambda h: (-h.score, h.chunk.id))
+
+
+def test_named_set_within_k_keeps_every_chunk(ghost_dir: Path, embedder: FakeEmbedder) -> None:
+    retriever = Retriever(ghost_dir, embedder, name_match=True)
+    hits = retriever.search(GHOST_QUERY, per_source=10, sources=["card_rulings"])
+    assert sorted(_ids(hits)) == sorted(c.id for c in [GHOST_ANSWER, *GHOST_QA])
+
+
+def test_named_chunk_outside_global_candidates_can_be_kept(
+    ghost_dir: Path, embedder: FakeEmbedder
+) -> None:
+    retriever = Retriever(ghost_dir, embedder, name_match=True, candidates=2)
+    hits = retriever.search(GHOST_QUERY, per_source=4, sources=["card_rulings"])
+    assert "cr-ghost-0" in _ids(hits)
+    assert all(h.distance is not None for h in hits)
+    outside = [h for h in hits if h.vector_rank is None and h.bm25_rank is None]
+    assert outside and all(h.score == 0.0 for h in outside)
+
+
+def test_union_of_named_cards_is_ranked_together(tmp_path: Path, embedder: FakeEmbedder) -> None:
+    lone = Chunk(
+        "cr-lone-0", "card_rulings", "Lone Wolf", "Lone Wolf is activated during the Damage Step."
+    )
+    build_index([*GHOST_INDEX, lone], embedder, tmp_path / "union")
+    retriever = Retriever(tmp_path / "union", embedder, name_match=True)
+    query = "Can Ghost Belle & Haunted Mansion or Lone Wolf be activated during the Damage Step?"
+    # One shared ranking, no per-card quota: the single best chunk can come from the card
+    # with fewer chunks, and k counts across both cards.
+    (best,) = retriever.search(query, per_source=1, sources=["card_rulings"])
+    assert best.chunk.id == "cr-lone-0"
+    hits = retriever.search(query, per_source=10, sources=["card_rulings"])
+    assert sorted(_ids(hits)) == sorted(["cr-lone-0", *(c.id for c in [GHOST_ANSWER, *GHOST_QA])])
+
+
+def test_name_only_query_falls_back_to_vector_order(
+    ghost_dir: Path, embedder: FakeEmbedder
+) -> None:
+    retriever = Retriever(ghost_dir, embedder, name_match=True)
+    hits = retriever.search("the Ghost Belle", per_source=3, sources=["card_rulings"])
+    assert len(hits) == 3
+    assert all(h.chunk.title == GHOST for h in hits)

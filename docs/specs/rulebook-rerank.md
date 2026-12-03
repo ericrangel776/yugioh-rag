@@ -177,3 +177,4 @@ over 12 questions gave a median of 4,674 ms for base and 5,846 ms for m3-int8).
   a tuning step inside this spec. Fewer candidates would only roughly halve the time (still
   ~2 s) and would need its own measurement.
 - Next candidate: the rulebook sub-heading split (`set-spell-same-turn`, `chain-to-summon`).
+  Measured afterwards; also not adopted (`docs/specs/rulebook-subheadings.md`).

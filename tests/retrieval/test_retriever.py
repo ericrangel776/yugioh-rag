@@ -92,9 +92,17 @@ def test_source_with_no_chunks_contributes_nothing(tmp_path: Path, embedder: Fak
     assert {h.chunk.source for h in hits} == {"rulebook"}
 
 
-def test_results_sorted_by_score_with_deterministic_ties(retriever: Retriever) -> None:
+# Expected merge priority (docs/specs/source-order.md), spelled out so the tests pin it.
+SOURCE_RANK = {"rulebook": 0, "card_rulings": 1, "card_text": 2}
+
+
+def test_results_grouped_by_source_then_score_with_deterministic_ties(
+    retriever: Retriever,
+) -> None:
+    # Changed on purpose by docs/specs/source-order.md: RRF scores are per source and not
+    # comparable across sources, so hits are grouped by source, then sorted by score and id.
     hits = retriever.search("draw 3 cards", per_source=4)
-    keys = [(-h.score, h.chunk.id) for h in hits]
+    keys = [(SOURCE_RANK[h.chunk.source], -h.score, h.chunk.id) for h in hits]
     assert keys == sorted(keys)
     assert [h.chunk.id for h in hits] == [
         h.chunk.id for h in retriever.search("draw 3 cards", per_source=4)
@@ -452,3 +460,31 @@ def test_name_only_query_falls_back_to_vector_order(
     hits = retriever.search("the Ghost Belle", per_source=3, sources=["card_rulings"])
     assert len(hits) == 3
     assert all(h.chunk.title == GHOST for h in hits)
+
+
+# --- merge order across sources ---
+
+
+def test_unnamed_hits_are_grouped_rulebook_rulings_text(retriever: Retriever) -> None:
+    hits = retriever.search("draw cards cost chain effect", per_source=3)
+    sources = [h.chunk.source for h in hits]
+    assert set(sources) == {"rulebook", "card_rulings", "card_text"}
+    assert sources == sorted(sources, key=lambda s: SOURCE_RANK[s])
+    for source in SOURCE_RANK:
+        group = [h for h in hits if h.chunk.source == source]
+        assert group == sorted(group, key=lambda h: (-h.score, h.chunk.id))
+
+
+def test_named_rulings_come_before_named_text(named_dir: Path, embedder: FakeEmbedder) -> None:
+    hits = Retriever(named_dir, embedder, name_match=True).search("Pot of Greed draw cards")
+    keys = [(not h.name_match, SOURCE_RANK[h.chunk.source]) for h in hits]
+    assert keys == sorted(keys)
+    named = [h.chunk.source for h in hits if h.name_match]
+    assert named[0] == "card_rulings" and named[-1] == "card_text"
+
+
+def test_merge_order_covers_every_source_once() -> None:
+    from yugioh_rag.retrieval.search import MERGE_ORDER
+
+    assert sorted(MERGE_ORDER) == sorted(SOURCES)
+    assert MERGE_ORDER == ("rulebook", "card_rulings", "card_text")

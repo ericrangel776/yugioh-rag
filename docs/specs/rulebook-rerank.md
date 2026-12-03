@@ -69,10 +69,10 @@ Not asked; stated as assumptions:
 - Off by default until adopted. Once adopted, on by default with an off switch (see Design).
 
 ## Step 1: measurement gate (do this first)
-Models, both in fastembed's supported list and Apache-2.0 licensed. **Ask the user before
-downloading** (~1.6 GB together, into the gitignored `data/models/`):
-- `BAAI/bge-reranker-v2-m3-int8` (0.57 GB)
-- `BAAI/bge-reranker-base` (1.04 GB)
+Models, both in fastembed's supported list. **Ask the user before downloading** (~1.6 GB
+together, into the gitignored `data/models/`; approved):
+- `BAAI/bge-reranker-v2-m3-int8` (0.57 GB, Apache-2.0)
+- `BAAI/bge-reranker-base` (1.04 GB, MIT)
 
 Run the same simulation (`N=10`, text and title+text) and record the table above for each.
 A model **passes** only if all of these hold:
@@ -155,5 +155,25 @@ reports those).
   `verdict_ok` ≥ 0.95, and no question that passed both `source-order-answers` runs fails both.
 - `eval` wall time recorded (expect +30–60 s for 59 questions).
 
-## Result
-_Filled in after step 1: the gate table per model, and adopted / not adopted._
+## Result (step 1, 2026-12-03): **not adopted**
+Same simulation, N=10, against today's 0.882 / 22 at 1 / holdout 0.833 / off-topic 0.2. Latency is
+the reranker call only, with 10 candidates on this 8-core CPU (simulation average; a warm re-run
+over 12 questions gave a median of 4,674 ms for base and 5,846 ms for m3-int8).
+
+| model, input | MRR | at 1 | holdout | drops (rank change) | ms/q | gate |
+|---|---|---|---|---|---|---|
+| bge-reranker-v2-m3-int8, text | 0.905 | 23 | 0.917 | 4 (all −1) | ~5,000 | fails 1, 2, 4 |
+| bge-reranker-v2-m3-int8, title+text | 0.917 | 24 | 1.000 | 3 (`normal-spell-in-chain` 1 → 3) | ~5,700 | fails 2, 4 |
+| bge-reranker-base, text | 0.905 | 23 | 0.833 | 3 (`normal-spell-in-chain` 1 → 3) | ~4,200 | fails 1, 2, 4 |
+| **bge-reranker-base, title+text** | **0.923** | **24** | 0.917 | 2 (both −1) | **~4,300** | **fails 4 only** |
+
+- **bge-reranker-base on title+text clears every quality condition.** It fixes `first-turn-battle`,
+  `respond-to-counter-trap` (5 → 1) and `holdout-quick-effect-opponent-turn`; `set-spell-same-turn`
+  (2 → 3) and `normal-spell-in-chain` (1 → 2) drop one rank each; off-topic hits unchanged.
+- It misses the latency bar by about 4×. Every variant does: these models are 0.5–1 GB and score
+  10 passages of up to ~1,500 characters each on CPU.
+- rrf+ce variants stay at 0.878–0.896; none beats plain reranking.
+- Per the gate, nothing is implemented. Changing the latency bar is a decision for the user, not
+  a tuning step inside this spec. Fewer candidates would only roughly halve the time (still
+  ~2 s) and would need its own measurement.
+- Next candidate: the rulebook sub-heading split (`set-spell-same-turn`, `chain-to-summon`).

@@ -16,6 +16,7 @@ from tests.retrieval.test_cli_retrieval import (
 )
 from yugioh_rag import cli
 from yugioh_rag.config import Settings
+from yugioh_rag.conversation import REWRITE_PROMPT
 from yugioh_rag.llm import Completion, LLMAuthError, LLMConfigError, LLMError, Message
 from yugioh_rag.retrieval.embed import EmbedderError
 from yugioh_rag.retrieval.index import IndexNotFoundError
@@ -302,7 +303,7 @@ def test_chat_answers_questions_with_one_retriever(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    provider.replies = ["First [1].", "Second [2]."]
+    provider.replies = ["First [1].", "two?", "Second [2]."]  # "two?": unchanged by the rewrite
     feed_input(monkeypatch, ["one?", "   ", "two?"])
     assert cli.main(["chat", "--k", "3"]) == 0
     out = capsys.readouterr().out
@@ -466,3 +467,210 @@ def test_chat_no_name_match_flag(
     monkeypatch.setattr("builtins.input", lambda prompt="": "exit")
     assert cli.main(["chat", "--no-name-match"]) == 0
     assert fake_retriever.name_matches == [False]
+
+
+# --- chat history ---
+
+TODAY_CHAT_OUTPUT = """\
+Ask a rules question (blank line to skip, "exit" or Ctrl-D/Ctrl-Z to quit).
+First [1].
+
+Sources:
+ * [1] [rulebook] Chain Links (page 34, printed 66)
+   [2] [card_text] Pot of Greed
+       https://example.test/pot
+model: deepseek-chat · tokens 2140 in / 182 out
+
+Second [2].
+
+Sources:
+   [1] [rulebook] Chain Links (page 34, printed 66)
+ * [2] [card_text] Pot of Greed
+       https://example.test/pot
+model: deepseek-chat · tokens 2140 in / 182 out
+
+
+"""
+
+
+def test_chat_without_history_output_is_unchanged(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    provider.replies = ["First [1].", "Second [2]."]
+    feed_input(monkeypatch, ["one?", "", "Can it?"])
+    assert cli.main(["chat", "--no-history"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == TODAY_CHAT_OUTPUT
+    assert captured.err == ""
+    assert [c["query"] for c in fake_retriever.calls] == ["one?", "Can it?"]
+    assert len(provider.calls) == 2  # no rewrite call
+
+
+def rewrite_calls(provider: FakeProvider) -> list[list[Message]]:
+    return [call for call in provider.calls if call[0].content == REWRITE_PROMPT]
+
+
+def test_chat_no_history_sends_slash_new_as_a_question(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    feed_input(monkeypatch, ["one?", "/new"])
+    assert cli.main(["chat", "--no-history"]) == 0
+    assert "(new conversation)" not in capsys.readouterr().out
+    assert [c["query"] for c in fake_retriever.calls] == ["one?", "/new"]
+
+
+def test_chat_intro_mentions_follow_ups(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    feed_input(monkeypatch, [])
+    assert cli.main(["chat"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == (
+        'Ask a rules question. Follow-ups use the last 3 questions; "/new" starts over. '
+        'Blank line to skip, "exit" or Ctrl-D/Ctrl-Z to quit.'
+    )
+
+
+def test_chat_follow_up_is_rewritten_and_shown(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    provider.replies = ["Draws 2 [2].", "Can Pot of Greed be chained?", "No [1]."]
+    feed_input(monkeypatch, ["What does Pot of Greed do?", "Can it be chained?"])
+    assert cli.main(["chat"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    i = lines.index("(searching: Can Pot of Greed be chained?)")
+    assert lines[i + 1] == "No [1]."
+    assert lines.count("(searching: Can Pot of Greed be chained?)") == 1
+    assert [c["query"] for c in fake_retriever.calls] == [
+        "What does Pot of Greed do?",
+        "Can Pot of Greed be chained?",
+    ]
+    (rewrite,) = rewrite_calls(provider)
+    assert "Q: What does Pot of Greed do?\nA: Draws 2." in rewrite[1].content
+    assert "Question: Can Pot of Greed be chained?" in provider.calls[-1][1].content
+
+
+def test_chat_unchanged_rewrite_prints_no_searching_line(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    provider.replies = ["First [1].", "  what IS a chain?  ", "Second [1]."]
+    feed_input(monkeypatch, ["one?", "What is a chain?"])
+    assert cli.main(["chat"]) == 0
+    captured = capsys.readouterr()
+    assert "(searching:" not in captured.out
+    assert captured.err == ""
+    assert fake_retriever.calls[-1]["query"] == "What is a chain?"
+    assert len(rewrite_calls(provider)) == 1
+
+
+@pytest.mark.parametrize("command", ["/new", "/NEW", "/reset", " /Reset "])
+def test_chat_new_clears_history_without_llm_call(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    provider.replies = ["First [1].", "Second [1]."]
+    feed_input(monkeypatch, ["one?", command, "Can it?"])
+    assert cli.main(["chat"]) == 0
+    out = capsys.readouterr().out
+    assert "(new conversation)" in out.splitlines()
+    assert "(searching:" not in out
+    assert rewrite_calls(provider) == []
+    assert len(provider.calls) == 2
+    assert [c["query"] for c in fake_retriever.calls] == ["one?", "Can it?"]
+
+
+def test_chat_bad_rewrite_warns_and_searches_as_typed(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    provider.replies = ["First [1].", "x" * 401, "Second [1]."]
+    feed_input(monkeypatch, ["one?", "Can it?"])
+    assert cli.main(["chat"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err.strip() == "Could not rewrite the follow-up; searching with it as typed."
+    assert "(searching:" not in captured.out
+    assert "Second [1]." in captured.out
+    assert fake_retriever.calls[-1]["query"] == "Can it?"
+
+
+def test_chat_rewrite_llm_error_skips_turn_and_keeps_history(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    provider.replies = ["First [1].", LLMError("rate limited"), "three?", "Third [1]."]
+    feed_input(monkeypatch, ["one?", "two?", "three?"])
+    assert cli.main(["chat"]) == 0
+    captured = capsys.readouterr()
+    assert "LLM request failed: rate limited" in captured.err
+    assert "Third [1]." in captured.out
+    assert [c["query"] for c in fake_retriever.calls] == ["one?", "three?"]
+    last_rewrite = rewrite_calls(provider)[-1][1].content
+    assert "Q: one?" in last_rewrite
+    assert "two?" not in last_rewrite
+
+
+def test_chat_rewrite_auth_error_exits_1(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    provider.replies = ["First [1].", LLMAuthError("401")]
+    feed_input(monkeypatch, ["one?", "two?", "never asked?"])
+    assert cli.main(["chat"]) == 1
+    assert "deepseek rejected LLM_API_KEY." in capsys.readouterr().err
+    assert len(provider.calls) == 2
+
+
+def test_chat_footer_reports_answer_tokens_only(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    usages = iter([(2140, 182), (300, 12), (2200, 190)])
+
+    def complete(messages: Sequence[Message], *, max_tokens: int = 1024) -> Completion:
+        provider.calls.append(list(messages))
+        text = "Can Pot of Greed be chained?" if len(provider.calls) == 2 else "Yes [1]."
+        return Completion(text, "deepseek-chat", *next(usages))
+
+    monkeypatch.setattr(provider, "complete", complete)
+    feed_input(monkeypatch, ["one?", "Can it be chained?"])
+    assert cli.main(["chat"]) == 0
+    footers = [line for line in capsys.readouterr().out.splitlines() if line.startswith("model:")]
+    assert footers == [
+        "model: deepseek-chat · tokens 2140 in / 182 out",
+        "model: deepseek-chat · tokens 2200 in / 190 out",
+    ]

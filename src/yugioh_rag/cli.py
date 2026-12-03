@@ -16,7 +16,7 @@ from typing import cast
 
 from yugioh_rag.answer import Answer, Answerer, source_label
 from yugioh_rag.config import Settings, load_settings, parse_max_distance
-from yugioh_rag.conversation import HISTORY_TURNS, Conversation
+from yugioh_rag.conversation import HISTORY_TURNS, Conversation, Rewrite
 from yugioh_rag.evaluation import (
     followup_report_to_json,
     format_followup_report,
@@ -150,8 +150,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--show-context", action="store_true", help="Print the full text of each source."
     )
 
-    chat = sub.add_parser("chat", help="Ask questions in a loop; each one is standalone.")
+    chat = sub.add_parser(
+        "chat", help="Ask questions in a loop; follow-ups use the last 3 questions."
+    )
     _add_retrieval_options(chat)
+    chat.add_argument(
+        "--no-history",
+        action="store_true",
+        help="Treat every question as standalone (no follow-up rewriting).",
+    )
 
     evaluate = sub.add_parser(
         "eval", help="Score retrieval (and optionally answers) on a labeled question set."
@@ -437,7 +444,7 @@ def _replace_unencodable_stdout() -> None:
         sys.stdout.reconfigure(errors="replace")
 
 
-def _make_answerer(args: argparse.Namespace, settings: Settings) -> Answerer | None:
+def _make_llm(args: argparse.Namespace, settings: Settings) -> tuple[LLMProvider, Answerer] | None:
     """Provider first (cheap; catches a missing key), then the index. None = error printed."""
     try:
         provider: LLMProvider = make_provider(settings)
@@ -448,7 +455,7 @@ def _make_answerer(args: argparse.Namespace, settings: Settings) -> Answerer | N
     retriever = _load_retriever(settings, args)
     if retriever is None:
         return None
-    return Answerer(retriever, provider, per_source=args.k, sources=sources)
+    return provider, Answerer(retriever, provider, per_source=args.k, sources=sources)
 
 
 def _print_answer(answer: Answer, show_context: bool) -> None:
@@ -484,9 +491,10 @@ def _auth_message(settings: Settings) -> str:
 
 
 def _cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
-    answerer = _make_answerer(args, settings)
-    if answerer is None:
+    made = _make_llm(args, settings)
+    if made is None:
         return 1
+    _, answerer = made
     try:
         answer = answerer.answer(args.question)
     except LLMAuthError:
@@ -503,10 +511,18 @@ def _cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def _cmd_chat(args: argparse.Namespace, settings: Settings) -> int:
-    answerer = _make_answerer(args, settings)
-    if answerer is None:
+    made = _make_llm(args, settings)
+    if made is None:
         return 1
-    print('Ask a rules question (blank line to skip, "exit" or Ctrl-D/Ctrl-Z to quit).')
+    provider, answerer = made
+    conversation = None if args.no_history else Conversation(answerer, provider)
+    if conversation is None:
+        print('Ask a rules question (blank line to skip, "exit" or Ctrl-D/Ctrl-Z to quit).')
+    else:
+        print(
+            f"Ask a rules question. Follow-ups use the last {HISTORY_TURNS} questions; "
+            '"/new" starts over. Blank line to skip, "exit" or Ctrl-D/Ctrl-Z to quit.'
+        )
     while True:
         try:
             question = input("> ").strip()
@@ -518,8 +534,17 @@ def _cmd_chat(args: argparse.Namespace, settings: Settings) -> int:
         if question.lower() in ("exit", "quit"):
             print()
             return 0
+        if conversation is not None and question.lower() in ("/new", "/reset"):
+            conversation.reset()
+            print("(new conversation)")
+            continue
+        rewrite: Rewrite | None = None
         try:
-            answer = answerer.answer(question)
+            if conversation is None:
+                answer = answerer.answer(question)
+            else:
+                turn = conversation.ask(question)
+                answer, rewrite = turn.answer, turn.rewrite
         except LLMAuthError:
             print(_auth_message(settings), file=sys.stderr)
             return 1
@@ -529,6 +554,11 @@ def _cmd_chat(args: argparse.Namespace, settings: Settings) -> int:
         except LLMError as exc:  # one failed question should not end the session
             print(f"LLM request failed: {exc}", file=sys.stderr)
             continue
+        if rewrite is not None and rewrite.fallback:
+            print("Could not rewrite the follow-up; searching with it as typed.", file=sys.stderr)
+        if rewrite is not None and rewrite.changed:
+            _replace_unencodable_stdout()
+            print(f"(searching: {rewrite.question})")
         _print_answer(answer, show_context=False)
         print()
 

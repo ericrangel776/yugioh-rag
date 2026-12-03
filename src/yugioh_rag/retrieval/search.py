@@ -22,6 +22,13 @@ NAMED_SOURCES: tuple[Source, ...] = ("card_text", "card_rulings")
 # reaches respond-to-counter-trap; see docs/specs/rulebook-k.md.
 DEFAULT_PER_SOURCE: Mapping[str, int] = {"rulebook": 5, "card_text": 4, "card_rulings": 4}
 
+# Order of sources in the merged hit list (after named-card hits). RRF scores are per source and
+# not comparable across sources, so sources are grouped; see docs/specs/source-order.md.
+MERGE_ORDER: tuple[Source, ...] = ("rulebook", "card_rulings", "card_text")
+if sorted(MERGE_ORDER) != sorted(SOURCES):
+    raise RuntimeError("MERGE_ORDER must list every source exactly once")
+_MERGE_RANK = {source: i for i, source in enumerate(MERGE_ORDER)}
+
 # Small built-in list: common English function words that carry no rules meaning.
 # Kept short on purpose; words like "not", "if", "when", "can" matter in rulings.
 STOPWORDS = frozenset(
@@ -208,7 +215,11 @@ class Retriever:
     def search(
         self, query: str, *, per_source: int | None = None, sources: Sequence[Source] | None = None
     ) -> list[Hit]:
-        """Top hits per source; per_source=None uses DEFAULT_PER_SOURCE, an int applies to all."""
+        """Top hits per source; per_source=None uses DEFAULT_PER_SOURCE, an int applies to all.
+
+        Named-card hits come first, then hits are grouped by source (MERGE_ORDER), then sorted
+        by RRF score within a source.
+        """
         if not query.strip():
             raise ValueError("query must not be blank")
         if per_source is not None and per_source < 1:
@@ -259,5 +270,7 @@ class Retriever:
                 # Named cards skip the cutoff; no backfill from lower ranks.
                 if is_named or limit is None or distance[i] <= limit
             )
-        hits.sort(key=lambda h: (not h.name_match, -h.score, h.chunk.id))
+        hits.sort(
+            key=lambda h: (not h.name_match, _MERGE_RANK[h.chunk.source], -h.score, h.chunk.id)
+        )
         return hits

@@ -169,7 +169,7 @@ nicknames ("MST", "Nib", "Ash"), and beginner wording with no game terms
 
 Answers cited a labeled source 0.82 of the time, with no invalid citations, and the yes/no verdict
 matched 24 of 28. Most misses were nicknames, which exact card-name matching didn't catch, and
-the card "NEXT" matching the word "next". The spec fixes targets for when tuning is done. A
+beginner wording. The spec fixes targets for when tuning is done. A
 separate 14-question lockbox set (`eval/lockbox.jsonl`) is run only once, at the end, to check that
 the tuning didn't overfit the hard set.
 
@@ -182,6 +182,24 @@ the tuning didn't overfit the hard set.
 | with nicknames | 0.94 | 0.92 | 0.83 | 7/7 | 0.94 | 25/28 |
 
 No question without a nickname changed its hits, in this set or the main set.
+
+**Lockbox (run once, after tuning stopped).** Tuning stopped after two specs, with every target
+met except the beginner category. The 14 held-out questions were then run once:
+
+| | hit rate | recall | cites a labeled source | invalid citations | verdict |
+|---|---|---|---|---|---|
+| hard set (tuned on) | 0.94 | 0.92 | 0.94 | 0.00 | 25/28 (0.89) |
+| lockbox (held out) | 0.86 | 0.86 | 0.86 | 0.00 | 11/12 (0.92) |
+
+The lockbox is within the pre-set 0.15 margin of the hard set, so the tuning isn't flagged as
+overfit. Two caveats:
+- The lockbox's nickname questions were written by the same person as the nickname list. Without
+  them, its hit rate is 0.82.
+- With 14 questions, one question moves the hit rate by about 0.07.
+
+Both remaining lockbox misses are beginner wording. "Do I have to mix the pile up" finds the right
+sections at #1 and #2, but the 0.30 distance cutoff drops them. "How many cards do I pick up"
+doesn't reach the section that says "draw 5 cards".
 
 ### What didn't work
 

@@ -62,8 +62,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - `eval/questions.jsonl` - hand-labeled eval questions (labels are source + title; optional
   `evidence` snippets that a retrieved chunk must contain, checked when no `--source` is given)
 - `eval/hard.jsonl` - 34 harder questions (category is the first word of `notes`), the dev set for
-  tuning. `eval/lockbox.jsonl` - 14 held-out questions: never run until the finish line in
-  `docs/specs/hard-eval.md` is reached. Both frozen.
+  tuning. `eval/lockbox.jsonl` - 14 held-out questions, already **used** (run once
+  when tuning stopped; see `docs/specs/hard-eval.md` Outcome). Don't tune against it; new tuning
+  needs a new lockbox. Both frozen.
 - `eval/followups.jsonl` - hand-labeled follow-up conversations (`kind`, 1-3 `history` questions,
   the scored follow-up, labels). Frozen; see `docs/specs/chat-history.md`
 - `src/yugioh_rag/ingestion/` - fetch (network, `fetch.py`) and chunk (offline) the rulebook,

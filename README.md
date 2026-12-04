@@ -153,6 +153,26 @@ the last question of each is scored, once as typed and once rewritten. Results f
 All 6 misses as typed were pronoun follow-ups, and the rewrite found each card at rank 1. No topic
 switch or standalone question lost rank, and no rewrite failed.
 
+### Harder questions
+
+The main set is at its ceiling, so `eval/hard.jsonl` adds 34 harder hand-labeled questions in five
+categories: two cards in one ruling, a ruling plus a rulebook section, timing edge cases, card
+nicknames ("MST", "Nib", "Ash"), and beginner wording with no game terms
+([spec](docs/specs/hard-eval.md)). It was reviewed and frozen before its first run. Baseline
+(`uv run yugioh-rag eval --questions eval/hard.jsonl --answers`, two runs, identical numbers):
+
+| metric | overall | two-card | ruling+rulebook | timing | nickname | beginner |
+|---|---|---|---|---|---|---|
+| hit rate | 0.82 | 1.00 | 1.00 | 1.00 | 0.43 | 0.67 |
+| recall | 0.80 | 0.94 | 0.94 | 1.00 | 0.43 | 0.67 |
+| MRR | 0.69 | 1.00 | 0.87 | 0.93 | 0.07 | 0.54 |
+
+Answers cited a labeled source 0.82 of the time, with no invalid citations, and the yes/no verdict
+matched 24 of 28. Most misses are nicknames, which exact card-name matching doesn't catch, and
+the card "NEXT" matching the word "next". The spec fixes targets for when tuning is done. A
+separate 14-question lockbox set (`eval/lockbox.jsonl`) is run only once, at the end, to check that
+the tuning didn't overfit the hard set.
+
 ### What didn't work
 
 Each retrieval change is written up as a spec in `docs/specs/`, measured against this set, and

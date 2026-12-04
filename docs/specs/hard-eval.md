@@ -129,4 +129,46 @@ in the README's Evaluation section.
 - The main set's numbers are unchanged.
 
 ## Result
-Not run yet.
+Baseline at `e1cbc65` (the sets frozen), default settings. The two `--answers` runs gave identical
+numbers. The main set is unchanged (hit 1.00 / recall 0.98 / MRR 0.90 / evidence 13/13).
+
+| metric | hard set | finish-line target |
+|---|---|---|
+| hit rate | 0.82 | ≥ 0.90 |
+| recall | 0.80 | ≥ 0.85 |
+| MRR | 0.69 | |
+| evidence found | 20/26 | |
+| cites a labeled source | 0.82 | ≥ 0.90 |
+| invalid citations | 0.00 | 0.00 |
+| verdict matches | 0.86 (24/28) | ≥ 0.85 |
+
+Per category (grouped by hand from `--verbose`):
+
+| category | n | hit | recall | MRR |
+|---|---|---|---|---|
+| `two-card` | 8 | 1.00 | 0.94 | 1.00 |
+| `ruling+rulebook` | 6 | 1.00 | 0.94 | 0.87 |
+| `timing` | 7 | 1.00 | 1.00 | 0.93 |
+| `nickname` | 7 | 0.43 | 0.43 | 0.07 |
+| `beginner` | 6 | 0.67 | 0.67 | 0.54 |
+
+Finish line A is **not met** (hit, recall, two categories and citations are below target).
+
+Misses:
+- **Nicknames (4 of 7 miss):** "MST", "Nib", "Called by" and "Ash" don't match a card name, so
+  the card's pages are never searched. "Imperm", "Veiler" and "Solemn Judgement" were found anyway
+  (by embedding or BM25). The MST and Ash answers still got the verdict right, from general rules
+  or the other card's page, but cited no labeled source.
+- **Common words that match a card name:** the card "NEXT" matches the word "next" in "next turn" /
+  "next Duel" (`retrieval/card_names.py` lowercases the question). Because a name match replaces
+  the other card hits, this hurt `nickname-called-by-hand-copy` and `beginner-removed-card-next-game`.
+- **Beginner wording:** "no cards left to pick up" didn't reach Let the Duel Begin! (Victory
+  Conditions).
+- **Partial recall:** `rai-oh-monster-reborn` missed Solemn Judgment's page and `dark-ruler-chain-trap`
+  missed SPELL SPEED, but both still had a hit.
+- **Answer-only miss:** `droll-cost-refund` retrieved both labeled sources, and in both runs the
+  LLM still answered "not covered" instead of combining the cost ruling with the Glossary's
+  no-refund rule.
+
+Next specs, in order of misses fixed: card nicknames/aliases (4), single common-word names needing
+case or quotes (2), then the answer prompt for combining sources (1).

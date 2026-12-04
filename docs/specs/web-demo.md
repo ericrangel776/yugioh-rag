@@ -72,10 +72,12 @@ Cloud secret is not exported to `os.environ` (one forum report says this happens
 - `MAX_QUESTION_CHARS = 300`.
 - `class UsageLimiter(hourly: int, daily: int, clock: Callable[[], float] = time.time)`,
   thread-safe (`threading.Lock`; Streamlit runs sessions in threads):
-  - `check(client: str) -> Literal["ok", "client", "daily"]`: a sliding one-hour window per
-    client, plus a total that resets at the UTC day boundary. It only reads.
-  - `record(client: str) -> None`: counts one LLM-backed question. It's called only after a
-    successful LLM answer, so failed calls are free.
+  - `acquire(client: str) -> Literal["ok", "client", "daily"]`: a sliding one-hour window per
+    client, plus a total that resets at the UTC day boundary. It counts the question when it
+    returns "ok", so two sessions at once can't overshoot the daily cap. (Changed during
+    implementation from a read-only `check` plus `record` after success, which could overshoot.)
+  - `refund(client: str) -> None`: gives the question back when the LLM call fails, so failed
+    calls are free.
   - `remaining_today() -> int`.
 - `client_key(headers: Mapping[str, str], ip: str | None, session_id: str) -> str`: the first
   `X-Forwarded-For` entry, else `ip`, else `session:<id>`. A spoofed header only changes which

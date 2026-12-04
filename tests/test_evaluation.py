@@ -140,6 +140,17 @@ def test_load_duplicate_id(tmp_path: Path) -> None:
         load_questions(path)
 
 
+EVAL_DIR = Path(__file__).resolve().parent.parent / "eval"
+
+
+def test_committed_question_sets_load_without_shared_ids() -> None:
+    names = ("questions.jsonl", "hard.jsonl", "lockbox.jsonl")
+    ids = [{q.id for q in load_questions(EVAL_DIR / name)} for name in names]
+    for i, first in enumerate(ids):
+        for second in ids[i + 1 :]:
+            assert not first & second
+
+
 # --- normalize_title ---
 
 

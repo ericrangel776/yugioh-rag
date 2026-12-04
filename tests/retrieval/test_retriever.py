@@ -11,6 +11,7 @@ from yugioh_rag.retrieval.search import (
     IndexMismatchError,
     IndexReadError,
     Retriever,
+    common_words,
 )
 
 FIXTURE = [
@@ -355,6 +356,31 @@ def test_card_nickname_matches_like_its_title(named_dir: Path, embedder: FakeEmb
     retriever = Retriever(named_dir, embedder, name_match=True)
     hits = retriever.search("Can Ash negate a draw?", sources=["card_rulings"])
     assert _ids(hits) == ["cr-ash"]
+    assert hits[0].name_match
+
+
+WORDED = [
+    Chunk("ct-next", "card_text", "NEXT", "Special Summon monsters from your hand."),
+    Chunk("cr-next", "card_rulings", "NEXT", "NEXT can be activated from the hand."),
+    Chunk("ct-pot-w", "card_text", "Pot of Greed", "Draw 2 cards during your next turn."),
+    Chunk("rb-banish", "rulebook", "Glossary", "Return banished cards for the next Duel."),
+]
+
+
+def test_common_words_are_lowercase_words_of_rulebook_and_card_text() -> None:
+    words = common_words(WORDED)
+    assert {"next", "banished", "cards"} <= words
+    assert "draw" not in words  # only "Draw", capitalized
+    assert "activated" not in words  # card_rulings text does not count
+    assert "return" not in words  # capitalized here
+
+
+def test_everyday_word_is_not_a_card_name(tmp_path: Path, embedder: FakeEmbedder) -> None:
+    build_index(WORDED, embedder, tmp_path / "worded")
+    retriever = Retriever(tmp_path / "worded", embedder, name_match=True)
+    assert not any(h.name_match for h in retriever.search("Do I get it back for the next Duel?"))
+    hits = retriever.search("Can NEXT be activated from the hand?", sources=["card_rulings"])
+    assert _ids(hits) == ["cr-next"]
     assert hits[0].name_match
 
 

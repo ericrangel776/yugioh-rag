@@ -8,6 +8,7 @@ import re
 from collections.abc import Iterable, Mapping
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
+_CASED_WORD_RE = re.compile(r"[A-Za-z0-9]+")
 _QUOTES = frozenset('"“”')
 _MIN_UNQUOTED_CHARS = 3
 
@@ -26,8 +27,23 @@ def _needs_quotes(name: str) -> bool:
 class CardNameIndex:
     """Exact, longest-first matching of card titles and their nicknames against question text."""
 
-    def __init__(self, titles: Iterable[str], aliases: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        titles: Iterable[str],
+        aliases: Mapping[str, str] | None = None,
+        common_words: Iterable[str] = (),
+    ) -> None:
+        titles = list(titles)
         self._names = {name for name in map(normalize_name, titles) if name}
+        # One-word titles that are also everyday words ("NEXT") match only in their own case or
+        # in quotes: normalized name -> title spellings with punctuation removed, case kept.
+        common = set(common_words)
+        self._exact: dict[str, set[str]] = {}
+        for title in titles:
+            name = normalize_name(title)
+            if name in common and " " not in name:
+                spelling = "".join(_CASED_WORD_RE.findall(title.replace("’", "'")))
+                self._exact.setdefault(name, set()).add(spelling)
         # Nickname -> card name; a real title always wins, and unindexed cards are skipped.
         self._aliases: dict[str, str] = {}
         for alias, title in (aliases or {}).items():
@@ -41,7 +57,9 @@ class CardNameIndex:
     def match(self, question: str) -> list[str]:
         """Normalized card names in `question` (nicknames resolved), in order, without
         overlaps or duplicates."""
-        text = question.lower().replace("’", "'")
+        cased = question.replace("’", "'")
+        text = cased.lower()
+        same_length = len(text) == len(cased)  # else case can't be checked: no ambiguous names
         words = list(_WORD_RE.finditer(text))
         found: list[str] = []
         i = 0
@@ -52,8 +70,14 @@ class CardNameIndex:
                 name = written if written in self._names else self._aliases.get(written)
                 if name is None:
                     continue
-                if _needs_quotes(written) and not _quoted(text, span[0].start(), span[-1].end()):
+                start, end = span[0].start(), span[-1].end()
+                quoted = _quoted(text, start, end)
+                if _needs_quotes(written) and not quoted:
                     continue
+                spellings = self._exact.get(written)
+                if spellings is not None and not quoted:
+                    if not same_length or cased[start:end] not in spellings:
+                        continue
                 if name not in found:
                     found.append(name)
                 i += length

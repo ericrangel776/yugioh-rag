@@ -40,7 +40,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   card_text 4, card_rulings 4 (`DEFAULT_PER_SOURCE`); `--k N` sets N for every source. Hits
   farther than cosine distance 0.30 from the query are dropped (`YUGIOH_RAG_MAX_DISTANCE` /
   `--max-distance`, `off` disables). Cards named exactly in the question, or by a nickname in
-  `retrieval/card_aliases.py` (hand-written; a real title always wins), replace the other card_text/card_rulings hits and skip the cutoff
+  `retrieval/card_aliases.py` (hand-written; a real title always wins), are "named". One-word
+  titles that are also lowercase words in rulebook/card text ("NEXT") are named only in exact case
+  or quotes. Named cards replace the other card_text/card_rulings hits and skip the cutoff
   (`retrieval/card_names.py`; `--no-name-match` disables). Which of a named card's chunks are
   kept is decided by vector + BM25 ranks computed among that card's chunks only. The merged list
   puts named-card hits first, then groups by source (rulebook, card_rulings, card_text;
@@ -60,8 +62,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - `eval/questions.jsonl` - hand-labeled eval questions (labels are source + title; optional
   `evidence` snippets that a retrieved chunk must contain, checked when no `--source` is given)
 - `eval/hard.jsonl` - 34 harder questions (category is the first word of `notes`), the dev set for
-  tuning. `eval/lockbox.jsonl` - 14 held-out questions: never run until the finish line in
-  `docs/specs/hard-eval.md` is reached. Both frozen.
+  tuning. `eval/lockbox.jsonl` - 14 held-out questions, already **used** (run once
+  when tuning stopped; see `docs/specs/hard-eval.md` Outcome). Don't tune against it; new tuning
+  needs a new lockbox. Both frozen.
 - `eval/followups.jsonl` - hand-labeled follow-up conversations (`kind`, 1-3 `history` questions,
   the scored follow-up, labels). Frozen; see `docs/specs/chat-history.md`
 - `src/yugioh_rag/ingestion/` - fetch (network, `fetch.py`) and chunk (offline) the rulebook,

@@ -172,3 +172,55 @@ Misses:
 
 Next specs, in order of misses fixed: card nicknames/aliases (4), single common-word names needing
 case or quotes (2), then the answer prompt for combining sources (1).
+
+## Outcome: tuning stopped, lockbox run once
+Two tuning specs were done:
+- `card-aliases.md`: adopted (nicknames 3/7 → 7/7).
+- `common-word-names.md`: gate missed, kept as a precision fix.
+
+With finish line A met on every target except the beginner category, and stop rule D not yet
+triggered (1 miss, 2 specs), the user decided to stop tuning and run step C. Closing the last gap
+would have meant fixing wording found in the hard set, which is the overfitting the lockbox checks
+for.
+
+Final numbers at `4052c98`. Each answer row is two runs, identical within each set.
+
+| metric | hard (dev) baseline | hard (dev) final | lockbox (run once) | target (A) |
+|---|---|---|---|---|
+| hit rate | 0.82 | 0.94 | 0.86 | ≥ 0.90 |
+| recall | 0.80 | 0.92 | 0.86 | ≥ 0.85 |
+| MRR | 0.69 | 0.83 | 0.86 | |
+| evidence found | 20/26 | 22/26 | 10/12 | |
+| cites a labeled source | 0.82 | 0.94 | 0.86 | ≥ 0.90 |
+| invalid citations | 0.00 | 0.00 | 0.00 | 0.00 |
+| verdict matches | 24/28 (0.86) | 25/28 (0.89) | 11/12 (0.92) | ≥ 0.85 |
+| beginner hit rate | 4/6 | 4/6 | 1/3 | ≥ 0.80 |
+
+Lockbox hit rate per category:
+
+| category | hit rate |
+|---|---|
+| two-card | 3/3 |
+| ruling+rulebook | 2/2 |
+| timing | 3/3 |
+| nickname | 3/3 |
+| beginner | 1/3 |
+
+**Overfit check (C):**
+- The lockbox hit rate is 0.08 below the hard set's, and its verdict accuracy is 0.03 above it.
+  Both are inside the 0.15 threshold, so the tuning is **not flagged as overfit**.
+- The lockbox's 3 nickname questions aren't blind: the same person wrote them and the alias list
+  (see `card-aliases.md`). Without them, the lockbox hit rate is 9/11 (0.82).
+- The lockbox is small (14 questions): one question is worth about 0.07.
+
+**What's still missed:** beginner wording, on both sets.
+- `lockbox-beginner-mix-pile`: the right sections rank #1 and #2 in the rulebook, but at cosine
+  distance 0.315 and 0.322 the 0.30 cutoff drops them. The LLM then says "not covered".
+- `lockbox-beginner-starting-hand` ("pick up" for draw) and the hard set's
+  `beginner-removed-card-next-game` ("removed from the game" for banished) are wording gaps in
+  rulebook ranking.
+- On the answer side, `droll-cost-refund` (not combining a ruling with the Glossary) and
+  `nickname-called-by-hand-copy` (answers "yes", expected "no") still fail.
+
+These are the starting points for any later work. That work would need a **new** lockbox, since this
+one has now been used.

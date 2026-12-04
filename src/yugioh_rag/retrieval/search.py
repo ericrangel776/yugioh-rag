@@ -2,7 +2,7 @@
 
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +15,7 @@ from yugioh_rag.retrieval.embed import Embedder
 from yugioh_rag.retrieval.index import COLLECTION, load_indexed_chunks, open_client
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+_LOWER_WORD_RE = re.compile(r"\b[a-z]+\b")
 
 # Sources whose chunk titles are card names (card-name matching applies to these).
 NAMED_SOURCES: tuple[Source, ...] = ("card_text", "card_rulings")
@@ -41,6 +42,19 @@ STOPWORDS = frozenset(
 def tokenize(text: str) -> list[str]:
     """Lowercase, split into [a-z0-9]+ runs, drop stopwords."""
     return [t for t in _TOKEN_RE.findall(text.lower()) if t not in STOPWORDS]
+
+
+def common_words(chunks: Iterable[Chunk]) -> set[str]:
+    """All-lowercase words in rulebook and card text.
+
+    A one-word card title among them is also an everyday word ("next"), so it matches only in its
+    own case or in quotes (docs/specs/common-word-names.md).
+    """
+    words: set[str] = set()
+    for chunk in chunks:
+        if chunk.source in ("rulebook", "card_text"):
+            words.update(_LOWER_WORD_RE.findall(chunk.text))
+    return words
 
 
 def cosine_distance(a: Sequence[float], b: Sequence[float]) -> float:
@@ -125,7 +139,9 @@ class Retriever:
         self._named_tokens: dict[str, list[str]] = {}  # chunk id -> BM25 tokens
         if name_match:
             named = [c for c in chunks if c.source in NAMED_SOURCES]
-            self._name_index = CardNameIndex((c.title for c in named), CARD_ALIASES)
+            self._name_index = CardNameIndex(
+                (c.title for c in named), CARD_ALIASES, common_words(chunks)
+            )
             for c in named:
                 self._named_ids.setdefault((c.source, normalize_name(c.title)), []).append(c.id)
                 self._named_tokens[c.id] = tokenize(c.title + " " + c.text)

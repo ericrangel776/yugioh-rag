@@ -138,5 +138,33 @@ any run (see Spec order). Spec 2 (answer polarity): gate missed with both wordin
 reverted; D2 miss #1 (`docs/specs/answer-polarity.md`, Result). Spec 4 (plain words), run
 before spec 3: **gate passed** (`docs/specs/plain-words.md`, Result). Hard set: beginner 5/6,
 hit 0.97, cites 0.97, verdict 26/28, invalid 0.00 in both answer runs; main and follow-ups
-unchanged. **A2 and B2 hold, so the finish line is met.** C2, the single sealed-lockbox run, is
-next. Spec 3 isn't needed for the finish line.
+unchanged. **A2 and B2 hold, so the finish line is met.** Spec 3 wasn't run.
+
+**C2 (run once at `b6b1d1b`; both answer runs identical): over the overfit thresholds.**
+
+| | hit rate | cites a labeled source | verdict (as scored) | verdict (corrected) | invalid citations |
+|---|---|---|---|---|---|
+| hard set (tuned on) | 0.97 | 0.97 | 26/28 (0.93) | 26/28 | 0.00 |
+| lockbox-2, all 12 | 0.75 | 0.75 | 5/9 (0.56) | 4/9 (0.44) | 0.00 |
+| lockbox-2, without the 2 PARTIAL | 0.80 | 0.80 | 5/7 | 4/7 | 0.00 |
+
+By category: beginner hit 2/5, ruling 4/4, ruling+rule 1/1, other 2/2.
+
+The hit rate (0.75 < 0.82) and verdict accuracy (0.56 < 0.78) are both below the thresholds set
+before the run, so the README says the tuning overfit. What the misses show:
+- **The 0.30 cutoff, again.** `lb2-beginner-both-zero-health` and
+  `lb2-beginner-zero-strength-fight` have the right rulebook chunk at **rulebook #1**, at distance
+  0.317 and 0.303. The cutoff drops it, and the second question ends up with no hits at all. That
+  is the round-1 lockbox lead (`mix-pile`, 0.315/0.322) that spec 1 was dropped for, after the
+  dev set showed no case near the cutoff. Two blind sets now show it, and the dev set doesn't.
+- **Scoring artifact.** The no-hits answer "No relevant rules, card text, or rulings were
+  found…" starts with "No", so `leading_verdict` scored it as verdict no, which counts as correct
+  here. The corrected count is 4/9.
+- **Verdict misses with the right source retrieved:** `lb2-branded-fusion-ash` (yes, says Ash
+  negates the activation), `lb2-super-poly-psychic-end-punisher` (PARTIAL, yes) and
+  `lb2-beginner-stacked-underneath` (not covered, with the chunk at #1).
+- `lb2-beginner-flip-hidden-strength` (PARTIAL) is a miss: Book of Moon isn't retrieved.
+
+Leads for a later round (which needs a new lockbox): a rulebook cutoff validated on a set that
+has questions near the boundary, the `leading_verdict` artifact, and verdict reasoning when the
+source is present.

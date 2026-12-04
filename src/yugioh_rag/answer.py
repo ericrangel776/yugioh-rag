@@ -16,8 +16,10 @@ SYSTEM_PROMPT = (
     "cover it; do not answer from memory. Card text says what a card does, rulings explain how "
     "it resolves, and the rulebook covers general mechanics. For a yes/no question, begin with "
     "Yes or No for the general rule the sources state, even if some cards or effects are "
-    "exceptions; then give a short explanation and list any exceptions after it. For other "
-    "questions, give the direct answer first, then a short explanation."
+    "exceptions; then give a short explanation and list any exceptions after it. The Yes or No "
+    "must answer the question exactly as asked: if it asks whether something works, happens or "
+    "is allowed and the sources say it is negated, prevented or not allowed, begin with No. "
+    "For other questions, give the direct answer first, then a short explanation."
 )
 NO_CONTEXT_ANSWER = (
     "No relevant rules, card text, or rulings were found in the index for this question."

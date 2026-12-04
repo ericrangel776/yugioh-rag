@@ -278,6 +278,62 @@ def test_chunk_added_to_index_after_loading_raises_index_read_error(
         retriever.search(query, sources=["card_rulings"])
 
 
+# --- plain words (rulebook only) ---
+
+PLAIN = [
+    Chunk("rb-mat", "rulebook", "Game Mat", "Each card goes in its zone on the mat."),
+    Chunk("rb-banish", "rulebook", "Banished Cards", "Return banished cards for the next Duel."),
+    Chunk("rb-chain", "rulebook", "Chain Links", "Each effect activated forms a Chain Link."),
+    Chunk("rb-damage", "rulebook", "Damage Step", "Only Counter Traps and stat modifiers."),
+    Chunk("ct-cyclone", "card_text", "Cyclone", "Destroy 1 card for the rest of the game."),
+    Chunk("ct-dd", "card_text", "D.D. Warrior", "The monster it battled is banished."),
+]
+PLAIN_QUESTION = "My card got removed from the game. Do I get it back?"
+
+
+@pytest.fixture
+def plain_retriever(tmp_path: Path, embedder: FakeEmbedder) -> Retriever:
+    build_index(PLAIN, embedder, tmp_path / "plain")
+    return Retriever(tmp_path / "plain", embedder)
+
+
+def test_rulebook_keyword_search_matches_the_game_term(plain_retriever: Retriever) -> None:
+    hits = plain_retriever.search(PLAIN_QUESTION, sources=["rulebook"])
+    banish = next(h for h in hits if h.chunk.id == "rb-banish")
+    assert banish.bm25_rank is not None  # only "banished" links it to the question
+
+
+def test_plain_words_embed_the_expanded_question_once_for_the_rulebook(
+    plain_retriever: Retriever, embedder: FakeEmbedder
+) -> None:
+    plain_retriever.search(PLAIN_QUESTION)
+    assert sorted(embedder.query_calls) == sorted([PLAIN_QUESTION, f"{PLAIN_QUESTION} banished"])
+
+
+def test_card_sources_use_the_original_question(
+    plain_retriever: Retriever, embedder: FakeEmbedder
+) -> None:
+    hits = plain_retriever.search(PLAIN_QUESTION, sources=["card_text"])
+    assert embedder.query_calls == [PLAIN_QUESTION]
+    dd = next(h for h in hits if h.chunk.id == "ct-dd")
+    assert dd.bm25_rank is None  # "banished" is not added to card searches
+
+
+def test_card_keyword_search_ignores_the_game_term_next_to_the_rulebook(
+    plain_retriever: Retriever,
+) -> None:
+    hits = plain_retriever.search(PLAIN_QUESTION)
+    dd = next(h for h in hits if h.chunk.id == "ct-dd")
+    assert dd.bm25_rank is None
+
+
+def test_question_without_plain_words_is_embedded_once(
+    plain_retriever: Retriever, embedder: FakeEmbedder
+) -> None:
+    plain_retriever.search("Where does each card go on the mat?")
+    assert embedder.query_calls == ["Where does each card go on the mat?"]
+
+
 # --- card-name matching ---
 
 NAMED = [

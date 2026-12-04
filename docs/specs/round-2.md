@@ -66,6 +66,9 @@ At most 4 specs. Each has its own spec file, a gate fixed before its runs, and i
    Gated on two live `eval --followups` runs, because the rewrite itself is what changes.
 4. **Plain-word mapping** before the rulebook search. It's last because it carries the most
    overfit risk.
+   **Run before spec 3** (`docs/specs/plain-words.md`), decided by the user after spec 2 missed.
+   It's the only remaining lever for beginner 5/6, and possibly for verdict 26/28 as well. Spec 3
+   only guards B2.
 
 **Stop rule D2:** stop after two gate misses in a row, when only data-gap or label misses are left,
 or after 4 specs. Then go to C2.
@@ -104,5 +107,8 @@ Done when A2 and B2 hold, then C2 is run once, or earlier under D2.
 ## Result
 Sealed lockbox committed in `a3e3c4c` (2026-12-04), before any round-2 fix. Spec 1 dropped before
 any run (see Spec order). Spec 2 (answer polarity): gate missed with both wordings, prompt
-reverted; D2 miss #1 (`docs/specs/answer-polarity.md`, Result). A second miss in a row stops the
-round.
+reverted; D2 miss #1 (`docs/specs/answer-polarity.md`, Result). Spec 4 (plain words), run
+before spec 3: **gate passed** (`docs/specs/plain-words.md`, Result). Hard set: beginner 5/6,
+hit 0.97, cites 0.97, verdict 26/28, invalid 0.00 in both answer runs; main and follow-ups
+unchanged. **A2 and B2 hold, so the finish line is met.** C2, the single sealed-lockbox run, is
+next. Spec 3 isn't needed for the finish line.

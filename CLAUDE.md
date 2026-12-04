@@ -46,7 +46,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   (`retrieval/card_names.py`; `--no-name-match` disables). Which of a named card's chunks are
   kept is decided by vector + BM25 ranks computed among that card's chunks only. The merged list
   puts named-card hits first, then groups by source (rulebook, card_rulings, card_text;
-  `MERGE_ORDER`), RRF order within each source.
+  `MERGE_ORDER`), RRF order within each source. The rulebook search alone also gets game terms
+  for everyday phrases in the question ("removed from the game" -> banished;
+  `retrieval/plain_words.py`, hand-written, always on).
 - LLM provider: DeepSeek via the `openai` SDK, behind `llm.LLMProvider`. Config and keys come
   from env vars or `./.env` (see `.env.example`).
 

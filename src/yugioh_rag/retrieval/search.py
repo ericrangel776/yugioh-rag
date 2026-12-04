@@ -13,6 +13,7 @@ from yugioh_rag.retrieval.card_aliases import CARD_ALIASES
 from yugioh_rag.retrieval.card_names import CardNameIndex, normalize_name
 from yugioh_rag.retrieval.embed import Embedder
 from yugioh_rag.retrieval.index import COLLECTION, load_indexed_chunks, open_client
+from yugioh_rag.retrieval.plain_words import expand_plain_words
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _LOWER_WORD_RE = re.compile(r"\b[a-z]+\b")
@@ -246,12 +247,21 @@ class Retriever:
             return []
         query_vec = self._embedder.embed_query(query)
         tokens = tokenize(query)
+        # The rulebook also sees the game terms for plain phrases ("removed from the game").
+        rulebook_query = expand_plain_words(query)
+        rulebook_vec, rulebook_tokens = query_vec, tokens
+        if rulebook_query != query and "rulebook" in wanted:
+            rulebook_vec = self._embedder.embed_query(rulebook_query)
+            rulebook_tokens = tokenize(rulebook_query)
         names = self._name_index.match(query) if self._name_index is not None else []
         hits: list[Hit] = []
         for source in wanted:
             k = DEFAULT_PER_SOURCE[source] if per_source is None else per_source
-            vector, distance = self._vector_ranking(query_vec, source)
-            keyword = self._bm25_ranking(tokens, source)
+            vec, toks = (
+                (rulebook_vec, rulebook_tokens) if source == "rulebook" else (query_vec, tokens)
+            )
+            vector, distance = self._vector_ranking(vec, source)
+            keyword = self._bm25_ranking(toks, source)
             vector_rank = {item_id: r for r, item_id in enumerate(vector, start=1)}
             bm25_rank = {item_id: r for r, item_id in enumerate(keyword, start=1)}
             fused = rrf([vector, keyword])
@@ -259,11 +269,11 @@ class Retriever:
                 dict.fromkeys(i for n in names for i in self._named_ids.get((source, n), []))
             )
             if named:  # only the named cards, chosen by their rank among themselves
-                top = self._rank_named(query_vec, tokens, named, distance)[:k]
+                top = self._rank_named(vec, toks, named, distance)[:k]
             else:
                 top = sorted(fused, key=lambda i: (-fused[i], i))[:k]
             distance.update(
-                self._distances_from_embeddings(query_vec, [i for i in top if i not in distance])
+                self._distances_from_embeddings(vec, [i for i in top if i not in distance])
             )
             # Deleted chunks have no distance; added ones are unknown to this Retriever.
             changed = [i for i in top if i not in distance or i not in self._by_id]

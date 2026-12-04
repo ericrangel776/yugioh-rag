@@ -201,6 +201,22 @@ Both remaining lockbox misses are beginner wording. "Do I have to mix the pile u
 sections at #1 and #2, but the 0.30 distance cutoff drops them. "How many cards do I pick up"
 doesn't reach the section that says "draw 5 cards".
 
+**Round 2: plain words** ([spec](docs/specs/plain-words.md), [round plan](docs/specs/round-2.md)).
+A hand-written list of 8 everyday phrases ("removed from the game", "pick up", "turn it sideways")
+appends the game term ("banished", "draw", "change battle position") to the rulebook search only.
+The rulebook's own Glossary lists "Banished Cards (Previously Remove from Play)".
+
+| | beginner hit | hit rate | cites a labeled source | verdict | invalid citations |
+|---|---|---|---|---|---|
+| round 1 final | 4/6 | 0.94 | 0.94 | 25/28 | 0.00 |
+| with plain words | 5/6 | 0.97 | 0.97 | 26/28 | 0.00 |
+
+No main-set or follow-up question uses one of the phrases, so their hits didn't change. Two other
+round-2 ideas were measured and not kept: a looser rulebook cutoff (no gain on the hard set, more
+off-topic hits) and a prompt sentence for yes/no polarity (it missed its gate with both wordings).
+The list wasn't written blind to the hard set. The round's blind check is a sealed lockbox written
+by someone who never saw the fixes, run once at the end.
+
 ### What didn't work
 
 Each retrieval change is written up as a spec in `docs/specs/`, measured against this set, and

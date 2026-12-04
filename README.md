@@ -168,10 +168,20 @@ nicknames ("MST", "Nib", "Ash"), and beginner wording with no game terms
 | MRR | 0.69 | 1.00 | 0.87 | 0.93 | 0.07 | 0.54 |
 
 Answers cited a labeled source 0.82 of the time, with no invalid citations, and the yes/no verdict
-matched 24 of 28. Most misses are nicknames, which exact card-name matching doesn't catch, and
+matched 24 of 28. Most misses were nicknames, which exact card-name matching didn't catch, and
 the card "NEXT" matching the word "next". The spec fixes targets for when tuning is done. A
 separate 14-question lockbox set (`eval/lockbox.jsonl`) is run only once, at the end, to check that
 the tuning didn't overfit the hard set.
+
+**Card nicknames** ([spec](docs/specs/card-aliases.md)): a hand-written list of 58 common nicknames
+("Imperm", "Nib", "Called by", "Feather Duster") now resolves to the card when a question uses one.
+
+| | hit rate | recall | MRR | nickname hit | cites a labeled source | verdict |
+|---|---|---|---|---|---|---|
+| baseline | 0.82 | 0.80 | 0.69 | 3/7 | 0.82 | 24/28 |
+| with nicknames | 0.94 | 0.92 | 0.83 | 7/7 | 0.94 | 25/28 |
+
+No question without a nickname changed its hits, in this set or the main set.
 
 ### What didn't work
 

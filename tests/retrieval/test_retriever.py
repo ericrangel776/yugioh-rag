@@ -351,6 +351,13 @@ def test_named_hits_come_first_across_sources(named_dir: Path, embedder: FakeEmb
     assert "ct-pot-spirit" not in _ids(hits)
 
 
+def test_card_nickname_matches_like_its_title(named_dir: Path, embedder: FakeEmbedder) -> None:
+    retriever = Retriever(named_dir, embedder, name_match=True)
+    hits = retriever.search("Can Ash negate a draw?", sources=["card_rulings"])
+    assert _ids(hits) == ["cr-ash"]
+    assert hits[0].name_match
+
+
 def test_name_match_property(named_dir: Path, embedder: FakeEmbedder) -> None:
     assert Retriever(named_dir, embedder, name_match=True).name_match is True
     assert Retriever(named_dir, embedder).name_match is False

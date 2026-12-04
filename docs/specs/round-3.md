@@ -125,14 +125,14 @@ Done when A3 and B3 hold, then C3 is run once. Or earlier under D3.
 |---|---|---|
 | beginner hit | 8/14 | ≥ 11/14 |
 | overall hit | 54/60 (0.90) | ≥ 56/60 (0.93) |
-| verdict matches (of 49) | baseline (step 3) | ≥ baseline + 3 |
-| cites a labeled source | baseline (step 3) | ≥ baseline |
+| verdict matches (of 49) | 41/49 (step 3) | ≥ 44/49 |
+| cites a labeled source | 54/60 (step 3) | ≥ 54/60 |
 | invalid citations | 0.00 | 0.00 |
 | hard set alone | hit 0.97, verdict 26/28 | hit ≥ 0.97, verdict ≥ 26/28 |
 
 **B3, no regressions** (same as B2):
 - **Main set:** hit 1.00, recall ≥ 0.98, MRR ≥ 0.90, evidence 13/13, every answer check 1.00
-  including `not_covered`, and `offtopic_hits` ≤ baseline.
+  including `not_covered`, and `offtopic_hits` ≤ 1.40 (step 3 baseline).
 - **Follow-ups:** replaying the saved rewrites (`eval/runs/followups-1/2.json`) through
   `Retriever.search` + `score_retrieval` gives 13/13. The live rewritten hit rate is ≥ 12/13 in
   both runs.
@@ -142,6 +142,32 @@ Done when A3 and B3 hold, then C3 is run once. Or earlier under D3.
 written into this spec at labeling time, before the run: pooled dev hit and verdict accuracy
 minus 0.15. If lockbox-3 falls below either one, the README says the tuning overfit. Results are
 reported with and without PARTIAL questions, by category, and as they come out.
+
+## Baseline (step 3)
+Measured 2026-12-04 at `a22761d` (main after step 2, default settings). Runs:
+`eval/runs/r3-base-{hard,lockbox,lockbox-2,main}.json`, `r3-base-<set>-answers-{1,2}.json`,
+`r3-base-main-answers-1.json`; pooled with the scratchpad `pool.py`.
+
+| | hit | beginner hit | cites | verdict run 1 | verdict run 2 | invalid |
+|---|---|---|---|---|---|---|
+| hard | 33/34 | 5/6 | 33/34 | 26/28 | 26/28 | 0 |
+| lockbox | 12/14 | 1/3 | 12/14 | 11/12 | 10/12 | 0 |
+| lockbox-2 | 9/12 | 2/5 | 9/12 | 4/9 | 4/9 | 0 |
+| **pooled** | **54/60** | **8/14** | **54/60** | **41/49** | **40/49** | **0** |
+| pooled without the 2 PARTIAL | 53/58 | 8/13 | 53/58 | 41/47 | 40/47 | 0 |
+
+- Retrieval is the same in both answer runs, and the 6 misses are the ones listed under Dev data.
+- The verdict baseline is the **higher** run (41/49), so the A3 target is ≥ 44/49 in both runs.
+  The two runs differ on one question only: `lockbox-magicians-circle-empty-deck` (run 2 says yes,
+  expected no).
+- Verdict misses in both runs: `droll-cost-refund` (no verdict), `nickname-called-by-hand-copy`
+  (yes), `lockbox-beginner-mix-pile` (no verdict, retrieval miss), `lb2-beginner-zero-strength-fight`
+  (no hits, no verdict: the step-2 fix), `lb2-beginner-flip-hidden-strength` (no verdict, PARTIAL),
+  `lb2-beginner-stacked-underneath` (no verdict), `lb2-super-poly-psychic-end-punisher` (yes,
+  PARTIAL), `lb2-branded-fusion-ash` (yes).
+- Main set: hit 1.00, recall 0.98, MRR 0.90, evidence 13/13, `offtopic_hits` 1.40; answers:
+  cites 1.00, invalid 0.00, `not_covered` 1.00, verdict 1.00, 0 errors.
+- Follow-ups: replaying `eval/runs/followups-1.json` and `-2.json` gives rewritten hit 13/13 in both.
 
 ## Edge cases
 - **No-hits answer on a verdict question:** verdict `None`, `verdict_ok` false (step 2). That

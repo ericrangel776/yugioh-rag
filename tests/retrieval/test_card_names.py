@@ -143,3 +143,49 @@ def test_shipped_aliases_are_distinct_and_long_enough() -> None:
     assert all(len(key.replace(" ", "")) >= 3 for key in keys)
     assert len(set(keys)) == len(keys)
     assert all(normalize_name(title) for title in CARD_ALIASES.values())
+
+
+# --- one-word titles that are everyday words ---
+
+COMMON = ["next", "appropriate", "return"]
+
+
+@pytest.fixture
+def worded() -> CardNameIndex:
+    return CardNameIndex([*TITLES, "NEXT", "Appropriate", "CONTAIN!"], common_words=COMMON)
+
+
+def test_everyday_word_in_lowercase_is_not_a_card(worded: CardNameIndex) -> None:
+    assert worded.match("Can they use it during their next turn?") == []
+
+
+def test_everyday_word_in_other_case_is_not_a_card(worded: CardNameIndex) -> None:
+    assert worded.match("Next, can I attack?") == []
+
+
+def test_everyday_word_in_title_case_is_the_card(worded: CardNameIndex) -> None:
+    assert worded.match("Can NEXT be chained to?") == ["next"]
+    assert worded.match("Can my opponent activate a face-down Appropriate?") == ["appropriate"]
+
+
+def test_everyday_word_in_quotes_is_the_card(worded: CardNameIndex) -> None:
+    assert worded.match('What does "next" do?') == ["next"]
+
+
+def test_title_punctuation_is_ignored_for_case() -> None:
+    common = CardNameIndex(["CONTAIN!"], common_words=["contain"])
+    assert common.match("Does CONTAIN negate it?") == ["contain"]
+    assert common.match("Cards that contain a name") == []
+
+
+def test_other_one_word_titles_stay_case_insensitive(worded: CardNameIndex) -> None:
+    assert worded.match("which monsters does raigeki destroy?") == ["raigeki"]
+
+
+def test_multi_word_titles_ignore_common_words() -> None:
+    index = CardNameIndex(["Mirror Force"], common_words=["mirror", "force"])
+    assert index.match("when can mirror force be activated?") == ["mirror force"]
+
+
+def test_no_common_words_keeps_case_insensitive_matching() -> None:
+    assert CardNameIndex(["NEXT"]).match("during their next turn") == ["next"]

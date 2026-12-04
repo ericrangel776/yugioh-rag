@@ -217,6 +217,25 @@ off-topic hits) and a prompt sentence for yes/no polarity (it missed its gate wi
 The list wasn't written blind to the hard set. The round's blind check is a sealed lockbox written
 by someone who never saw the fixes, run once at the end.
 
+**Round-2 lockbox (blind, run once): the tuning overfit.** The user wrote 20 questions and sealed
+them before any fix. 12 have answers in the data; the 8 dropped are listed with reasons in
+[the round plan](docs/specs/round-2.md).
+
+| | hit rate | cites a labeled source | verdict | invalid citations |
+|---|---|---|---|---|
+| hard set (tuned on) | 0.97 | 0.97 | 26/28 (0.93) | 0.00 |
+| round-2 lockbox (blind) | 0.75 | 0.75 | 4/9 (0.44)* | 0.00 |
+
+\*Scored 5/9. One question got no hits, and the fixed "No relevant rules…" reply was read as the
+verdict "no".
+
+The hit rate and verdict accuracy are both more than 0.15 below the hard set's, the overfit line
+set before the run. Beginner wording is the weak spot (2 of 5 hit). In both retrieval misses the
+right rulebook section ranks #1 but sits just past the 0.30 distance cutoff (0.303 and 0.317).
+That's the same pattern as the round-1 lockbox, and the hard set never showed it, so a
+rulebook-cutoff change was dropped in round 2. With 12 questions, one question moves the hit rate
+by about 0.08.
+
 ### What didn't work
 
 Each retrieval change is written up as a spec in `docs/specs/`, measured against this set, and

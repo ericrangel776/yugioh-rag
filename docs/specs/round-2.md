@@ -99,6 +99,34 @@ Done when A2 and B2 hold, then C2 is run once, or earlier under D2.
 - Its numbers are reported as they come out. They're the round's generalization result, because the
   questions were blind to every fix.
 
+## C2 labeling (`eval/lockbox-2.jsonl`, frozen before its run)
+The sealed file was opened for the first time after the finish line was met. Questions were copied
+exactly, and labels, verdicts and evidence come from grepping `data/processed/chunks.jsonl`, with
+no retrieval run. The user reviewed the decisions below. **12 of 20 questions are kept:** 5
+beginner, 4 ruling, 1 ruling+rule and 2 other, including 9 with a yes/no verdict.
+
+Dropped, because the answer isn't in the data:
+| sealed question | reason |
+|---|---|
+| beginner: looking at the opponent's hidden (face-down) cards | the data lists what is public knowledge, but nothing says Set cards are private |
+| ruling: Call of the Haunted after Book of Moon flips its monster | no ruling covers Call of the Haunted with a face-down target |
+| ruling: Gameciel's Tribute after Solemn Judgment | no ruling on a Tribute paid for a summon procedure; only another card's (Fantastic Striborg) |
+| ruling+rule: Sangan banished by D.D. Crow mid-chain | the "must still be in the trigger location" rule isn't in the data |
+| ruling+rule: Peten as Synchro Material | no ruling on Peten or "When" effects of Synchro Material outside a chain |
+| ruling+rule: Pot of Desires negated, then a second copy | no Pot of Desires ruling, and the sealed answer (yes) conflicts with analogous rulings (Doomcaliber Knight / Snapdragon, Chronomaly Crystal Skull: a negated activation still counts) |
+| other: 50-minute round timer in Game 3 | tournament policy isn't in the data |
+| other: Maxx "C" in Master Duel vs the TCG | banlists aren't in the data |
+
+Kept but marked PARTIAL in `notes`: `lb2-beginner-flip-hidden-strength` (only card-by-card
+examples in Book of Moon's rulings) and `lb2-super-poly-psychic-end-punisher` (the card text gives
+the "unaffected" condition, but not that unaffected monsters can't be material). Results are
+reported with and without them.
+
+**Overfit thresholds, fixed before the run** (hard set: hit 0.97, verdict 26/28 = 0.93): the
+README says the tuning overfit if the lockbox hit rate is below 0.82 or its verdict accuracy is
+below 0.78. Caveats: all 9 verdicts are "no", and with 12 questions one question moves the hit
+rate by about 0.08.
+
 ## Out of scope
 - Editing `eval/hard.jsonl`, `eval/lockbox.jsonl`, `eval/questions.jsonl`, `eval/followups.jsonl`
   or the sealed file.
@@ -110,5 +138,33 @@ any run (see Spec order). Spec 2 (answer polarity): gate missed with both wordin
 reverted; D2 miss #1 (`docs/specs/answer-polarity.md`, Result). Spec 4 (plain words), run
 before spec 3: **gate passed** (`docs/specs/plain-words.md`, Result). Hard set: beginner 5/6,
 hit 0.97, cites 0.97, verdict 26/28, invalid 0.00 in both answer runs; main and follow-ups
-unchanged. **A2 and B2 hold, so the finish line is met.** C2, the single sealed-lockbox run, is
-next. Spec 3 isn't needed for the finish line.
+unchanged. **A2 and B2 hold, so the finish line is met.** Spec 3 wasn't run.
+
+**C2 (run once at `b6b1d1b`; both answer runs identical): over the overfit thresholds.**
+
+| | hit rate | cites a labeled source | verdict (as scored) | verdict (corrected) | invalid citations |
+|---|---|---|---|---|---|
+| hard set (tuned on) | 0.97 | 0.97 | 26/28 (0.93) | 26/28 | 0.00 |
+| lockbox-2, all 12 | 0.75 | 0.75 | 5/9 (0.56) | 4/9 (0.44) | 0.00 |
+| lockbox-2, without the 2 PARTIAL | 0.80 | 0.80 | 5/7 | 4/7 | 0.00 |
+
+By category: beginner hit 2/5, ruling 4/4, ruling+rule 1/1, other 2/2.
+
+The hit rate (0.75 < 0.82) and verdict accuracy (0.56 < 0.78) are both below the thresholds set
+before the run, so the README says the tuning overfit. What the misses show:
+- **The 0.30 cutoff, again.** `lb2-beginner-both-zero-health` and
+  `lb2-beginner-zero-strength-fight` have the right rulebook chunk at **rulebook #1**, at distance
+  0.317 and 0.303. The cutoff drops it, and the second question ends up with no hits at all. That
+  is the round-1 lockbox lead (`mix-pile`, 0.315/0.322) that spec 1 was dropped for, after the
+  dev set showed no case near the cutoff. Two blind sets now show it, and the dev set doesn't.
+- **Scoring artifact.** The no-hits answer "No relevant rules, card text, or rulings were
+  found…" starts with "No", so `leading_verdict` scored it as verdict no, which counts as correct
+  here. The corrected count is 4/9.
+- **Verdict misses with the right source retrieved:** `lb2-branded-fusion-ash` (yes, says Ash
+  negates the activation), `lb2-super-poly-psychic-end-punisher` (PARTIAL, yes) and
+  `lb2-beginner-stacked-underneath` (not covered, with the chunk at #1).
+- `lb2-beginner-flip-hidden-strength` (PARTIAL) is a miss: Book of Moon isn't retrieved.
+
+Leads for a later round (which needs a new lockbox): a rulebook cutoff validated on a set that
+has questions near the boundary, the `leading_verdict` artifact, and verdict reasoning when the
+source is present.

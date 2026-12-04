@@ -144,7 +144,7 @@ EVAL_DIR = Path(__file__).resolve().parent.parent / "eval"
 
 
 def test_committed_question_sets_load_without_shared_ids() -> None:
-    names = ("questions.jsonl", "hard.jsonl", "lockbox.jsonl")
+    names = ("questions.jsonl", "hard.jsonl", "lockbox.jsonl", "lockbox-2.jsonl")
     ids = [{q.id for q in load_questions(EVAL_DIR / name)} for name in names]
     for i, first in enumerate(ids):
         for second in ids[i + 1 :]:

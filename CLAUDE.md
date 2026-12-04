@@ -64,9 +64,13 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - `eval/questions.jsonl` - hand-labeled eval questions (labels are source + title; optional
   `evidence` snippets that a retrieved chunk must contain, checked when no `--source` is given)
 - `eval/hard.jsonl` - 34 harder questions (category is the first word of `notes`), the dev set for
-  tuning. `eval/lockbox.jsonl` - 14 held-out questions, already **used** (run once
-  when tuning stopped; see `docs/specs/hard-eval.md` Outcome). Don't tune against it; new tuning
-  needs a new lockbox. Both frozen.
+  tuning. `eval/lockbox.jsonl` (14, round 1) and `eval/lockbox-2.jsonl` (12, round 2) - the
+  two lockboxes, both **used** (`docs/specs/hard-eval.md` Outcome, `docs/specs/round-2.md`
+  Result). From round 3 on, both used lockboxes are dev data next to `hard.jsonl`
+  (`docs/specs/round-3.md`). All frozen, as is `eval/lockbox_2_sealed.txt`.
+- `eval/lockbox_3_sealed.txt` - round-3 sealed lockbox, written and committed by the user. Until
+  step C3 of `docs/specs/round-3.md`, Claude doesn't open, grep or run anything on it. Never
+  edited; at C3 it becomes `eval/lockbox-3.jsonl`, which is run once.
 - `eval/followups.jsonl` - hand-labeled follow-up conversations (`kind`, 1-3 `history` questions,
   the scored follow-up, labels). Frozen; see `docs/specs/chat-history.md`
 - `src/yugioh_rag/ingestion/` - fetch (network, `fetch.py`) and chunk (offline) the rulebook,

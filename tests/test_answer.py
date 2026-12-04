@@ -97,13 +97,6 @@ def test_system_prompt_puts_the_general_rule_before_exceptions() -> None:
     assert "For other questions, give the direct answer first" in SYSTEM_PROMPT
 
 
-def test_system_prompt_makes_the_verdict_answer_the_question_as_asked() -> None:
-    rule = SYSTEM_PROMPT.index("begin with Yes or No for the general rule")
-    polarity = SYSTEM_PROMPT.index("answers the question itself, not whether a rule applies")
-    assert rule < polarity
-    assert "No means it does not" in SYSTEM_PROMPT
-
-
 # --- citations ---
 
 

@@ -107,5 +107,8 @@ Done when A2 and B2 hold, then C2 is run once, or earlier under D2.
 ## Result
 Sealed lockbox committed in `a3e3c4c` (2026-12-04), before any round-2 fix. Spec 1 dropped before
 any run (see Spec order). Spec 2 (answer polarity): gate missed with both wordings, prompt
-reverted; D2 miss #1 (`docs/specs/answer-polarity.md`, Result). A second miss in a row stops the
-round.
+reverted; D2 miss #1 (`docs/specs/answer-polarity.md`, Result). Spec 4 (plain words), run
+before spec 3: **gate passed** (`docs/specs/plain-words.md`, Result). Hard set: beginner 5/6,
+hit 0.97, cites 0.97, verdict 26/28, invalid 0.00 in both answer runs; main and follow-ups
+unchanged. **A2 and B2 hold, so the finish line is met.** C2, the single sealed-lockbox run, is
+next. Spec 3 isn't needed for the finish line.

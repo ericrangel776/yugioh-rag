@@ -89,4 +89,34 @@ row, the round stops and C2 is next.
   rule.
 
 ## Result
-Not run yet.
+**Gate passed.** Finish line v2 A2 and B2 hold, so C2 (the sealed lockbox) is next. Run at
+`3001ec6`.
+
+| gate item | result | pass |
+|---|---|---|
+| hard: beginner ≥ 5/6, hit ≥ 0.97 | 5/6, 0.97 (33/34); recall 0.92 -> 0.95, evidence 22 -> 23 of 26 | yes |
+| hard: questions with no phrase keep identical hits | only the 3 triggering questions changed | yes |
+| main: identical hits | no question triggers a phrase. `first-turn-draw`'s 4th card_rulings filler is Draw Discharge, not Duel Tower: the known flake (it flipped the same way between `aliases-main` and `aliases-main-2` on identical code), and this change can't touch card_rulings | yes |
+| follow-ups: replay 13/13, identical hits | 13/13 and 13/13 identical, both runs | yes |
+| hard answers, run 1 / 2: verdict ≥ 26/28 | 26/28 / 26/28 | yes |
+| cites ≥ 0.94, invalid 0.00, errors 0, no correct verdict flips | 0.97, 0.00, 0, none, both runs | yes |
+| speed under 1 s | 0.29 s per triggering search (0.25 s for a plain one) | yes |
+
+`beginner-removed-card-next-game` is now a hit (Glossary rulebook #5), and the answer is "Yes.
+Cards that are banished (previously called "removed from play") ... you must return your banished
+cards", which is the expected verdict. `beginner-no-cards-left` triggers "pick up -> draw" but is
+still a miss: the answer says the sources don't cover it. `beginner-turn-sideways` changed its
+rulebook hits but is still a hit with the right verdict.
+
+Round-2 finish line, hard set (two answer runs, identical numbers):
+
+| metric | round 1 final | now | target |
+|---|---|---|---|
+| beginner hit rate | 4/6 | 5/6 | ≥ 5/6 |
+| overall hit rate | 0.94 | 0.97 | ≥ 0.94 |
+| cites a labeled source | 0.94 | 0.97 | ≥ 0.94 |
+| verdict matches | 25/28 | 26/28 | ≥ 26/28 |
+| invalid citations | 0.00 | 0.00 | 0.00 |
+
+Runs: `eval/runs/pw-hard-retrieval.json`, `pw-main.json`, `pw-hard-answers-{1,2}.json`. Recall the
+overfit caveat above: the list wasn't written blind to the hard set.

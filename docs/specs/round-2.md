@@ -46,8 +46,22 @@ At most 4 specs. Each has its own spec file, a gate fixed before its runs, and i
 1. **Rulebook cutoff.** For example a separate rulebook threshold, or always keeping the best
    rulebook hit unless the question looks off-topic. The gate must keep the main set's off-topic
    behavior (`not_covered` 1.00, off-topic hits not higher).
+   **Dropped before any run** (not counted as a spec or a gate miss). A read-only simulation on
+   the real index (hard set, main set, replayed follow-up rewrites) found no dev-set signal:
+   - The hard set is 32/34, beginner 4/6, with the cutoff at 0.30 and with it off. Both beginner
+     misses are ranking misses: the labeled chunk isn't in the rulebook top 5 even with no cutoff
+     (`beginner-removed-card-next-game`: Glossary is rulebook #12).
+   - A rulebook threshold of 0.32 / 0.33 / 0.35 / 0.37 raises main off-topic hits from 1.40 to
+     1.80 / 2.20 / 2.80 / 3.20 (`offtopic-chess` rulebook 0.33, `offtopic-pokemon` 0.358).
+   - Keeping the best rulebook hit up to 0.33 when the question is on-topic changes no hard-set
+     result.
+
+   The only evidence for it was `lockbox-beginner-mix-pile`, from the used-up round-1 lockbox.
 2. **Answer prompt** (`SYSTEM_PROMPT` in `answer.py`): combine a card ruling with a general rule
    instead of answering "not covered", and fix the wrong-verdict case.
+   **Narrowed to verdict polarity** (`docs/specs/answer-polarity.md`). `droll-cost-refund` isn't
+   a prompt problem: the Glossary chunk with "cannot get a refund of the cost" is rulebook #9
+   (distance 0.319), so it never reaches the model, and "not covered" is right for what it gets.
 3. **Follow-up rewrite** (`REWRITE_PROMPT` in `conversation.py`): name the card a pronoun refers to.
    Gated on two live `eval --followups` runs, because the rewrite itself is what changes.
 4. **Plain-word mapping** before the rulebook search. It's last because it carries the most
@@ -88,4 +102,7 @@ Done when A2 and B2 hold, then C2 is run once, or earlier under D2.
 - A different embedding model, a reranker (see `rulebook-rerank.md`) or a new LLM provider.
 
 ## Result
-Sealed lockbox committed in `a3e3c4c` (2026-12-04), before any round-2 fix. Spec 1 next.
+Sealed lockbox committed in `a3e3c4c` (2026-12-04), before any round-2 fix. Spec 1 dropped before
+any run (see Spec order). Spec 2 (answer polarity): gate missed with both wordings, prompt
+reverted; D2 miss #1 (`docs/specs/answer-polarity.md`, Result). A second miss in a row stops the
+round.

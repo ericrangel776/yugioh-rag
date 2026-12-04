@@ -40,7 +40,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   card_text 4, card_rulings 4 (`DEFAULT_PER_SOURCE`); `--k N` sets N for every source. Hits
   farther than cosine distance 0.30 from the query are dropped (`YUGIOH_RAG_MAX_DISTANCE` /
   `--max-distance`, `off` disables). Cards named exactly in the question, or by a nickname in
-  `retrieval/card_aliases.py` (hand-written; a real title always wins), replace the other card_text/card_rulings hits and skip the cutoff
+  `retrieval/card_aliases.py` (hand-written; a real title always wins), are "named". One-word
+  titles that are also lowercase words in rulebook/card text ("NEXT") are named only in exact case
+  or quotes. Named cards replace the other card_text/card_rulings hits and skip the cutoff
   (`retrieval/card_names.py`; `--no-name-match` disables). Which of a named card's chunks are
   kept is decided by vector + BM25 ranks computed among that card's chunks only. The merged list
   puts named-card hits first, then groups by source (rulebook, card_rulings, card_text;

@@ -186,7 +186,13 @@ No question without a nickname changed its hits, in this set or the main set.
 ### What didn't work
 
 Each retrieval change is written up as a spec in `docs/specs/`, measured against this set, and
-adopted only if it passes a gate decided before the results are seen. Two recent ideas didn't:
+adopted only if it passes a gate decided before the results are seen. Three recent ideas didn't:
+
+- **Requiring exact case for card names that are everyday words** ([spec](docs/specs/common-word-names.md)).
+  The card "NEXT" matched "next Duel" in a beginner question, and removing that false match was
+  expected to fix it. It didn't: the false match only displaced card hits, and the missing source
+  was a rulebook section that still ranks 11th. The fix was kept, because it removes a real false
+  match and changes nothing else, but it gave no measured gain.
 
 - **Cross-encoder reranking of rulebook hits** ([spec](docs/specs/rulebook-rerank.md)). The best
   model, `bge-reranker-base`, raised rulebook MRR from 0.882 to 0.923 and passed every quality

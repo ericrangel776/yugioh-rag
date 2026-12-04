@@ -84,4 +84,29 @@ The baseline is spec 1's runs (`eval/runs/aliases-*.json`). Adopted only if **al
 - `uv run yugioh-rag search "Do I get it back for the next Duel?"` shows no NEXT hits.
 
 ## Result
-Not run yet.
+**Gate missed.** The code is kept as a precision fix, decided by the user, but not counted as a
+tuning gain. It's a gate miss under the finish line's stop rule D (spec 2 of 4; 1 miss). Run at
+`2e235f3`; 29 titles are treated as everyday words on the real index.
+
+| gate item | result | pass |
+|---|---|---|
+| `beginner-removed-card-next-game` becomes a hit | still a miss | no |
+| beginner hit ≥ 5/6, overall hit ≥ 0.97 | 4/6, 0.94 (unchanged) | no |
+| nicknames 7/7 | 7/7 | yes |
+| questions whose name matches didn't change | identical hits | yes |
+| main set | 1.00 / 0.98 / 0.90 / 13/13 | yes |
+| follow-ups, replayed (`followups-1/2.json`) | 13/13 and 13/13 | yes |
+| answers | not run: the gate was already decided by retrieval | |
+
+- **Why the hypothesis was wrong:** a name match only replaces card_text and card_rulings hits. The
+  false NEXT match never touched the rulebook ranking, which is where this question's label is
+  (Glossary). Without NEXT, the rulebook search still puts the right Glossary chunk at #11, and only
+  5 rulebook hits are kept. The question says "removed from the game" while the entry is "Banished
+  Cards (Previously Remove from Play)". That's a wording gap in rulebook ranking, not name matching.
+- **What the change does do:** the two "next" questions no longer match the card NEXT, so
+  `nickname-called-by-hand-copy` no longer gets NEXT's pages in its context. No other question in
+  the main, hard or follow-up sets changed name matches.
+- **Main-set flake again:** `first-turn-draw`'s 4th card_rulings filler hit was Duel Tower again
+  (the baseline has Draw Discharge). That question has no name match, so this change can't affect
+  it. It's the same nondeterminism noted in `card-aliases.md`. Both times it showed up on the
+  first CLI run after a code change. That's only an observation, not checked.

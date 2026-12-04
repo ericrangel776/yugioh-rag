@@ -308,6 +308,9 @@ class AnswerCheck:
 
 def leading_verdict(text: str) -> Verdict | None:
     """The yes/no the answer opens with, after stripping whitespace, Markdown, and quotes."""
+    # The fixed no-hits answer opens with "No relevant rules..."; that is not a verdict.
+    if text.strip() == NO_CONTEXT_ANSWER:
+        return None
     body = text.replace("’", "'").lstrip(_LEADING_JUNK)
     while match := _LEADING_PREFIX_RE.match(body):
         body = body[match.end() :].lstrip(_LEADING_JUNK)

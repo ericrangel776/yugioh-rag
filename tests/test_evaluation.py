@@ -412,6 +412,7 @@ def test_empty_denominators_are_none() -> None:
         ("[1] It depends.", None),
         ("I don't know.", None),
         ("I do not know whether it can be chained.", None),
+        (NO_CONTEXT_ANSWER, None),
     ],
 )
 def test_leading_verdict(text: str, expected: str | None) -> None:
@@ -488,6 +489,13 @@ def test_check_answer_no_context_answer_has_no_model() -> None:
     check = check_answer(question, Answer("q?", NO_CONTEXT_ANSWER, [], [], [], None))
     assert check.says_not_covered is True
     assert check.model is None
+
+
+def test_check_answer_no_context_answer_misses_verdict() -> None:
+    question = EvalQuestion("t", "q?", (GoldLabel("rulebook", "Trap Cards"),), "no")
+    check = check_answer(question, Answer("q?", NO_CONTEXT_ANSWER, [], [], [], None))
+    assert check.verdict is None
+    assert check.verdict_ok is False
 
 
 class FakeProvider:

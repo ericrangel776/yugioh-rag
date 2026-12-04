@@ -17,7 +17,7 @@ any round-2 run. It ends with a lockbox the person tuning has never read.
 | The follow-up rewrite can drop the card a pronoun refers to | `fu-nibiru-monk`: "when it resolves" became "when its effect resolves" (1 of 3 live runs) |
 | Plain words for game terms | "pick up" for draw, "removed from the game" for banished |
 
-## Sealed lockbox (`eval/lockbox-2-sealed.txt`)
+## Sealed lockbox (`eval/lockbox_2_sealed.txt`)
 In round 1 the same person wrote the fixes and the lockbox, which weakened the nickname check.
 Round 2's lockbox is written by the user and stays unread until the finish line.
 1. **The user writes** about 20 questions, one per line:
@@ -30,7 +30,7 @@ Round 2's lockbox is written by the user and stays unread until the finish line.
    The user writes in their own words, without reading `eval/hard.jsonl` or
    `eval/questions.jsonl` first.
 2. **The user commits it.** Its commit must come before the first round-2 fix commit, and
-   `git log -- eval/lockbox-2-sealed.txt` shows that.
+   `git log -- eval/lockbox_2_sealed.txt` shows that.
 3. **Until step C2**, the assistant doesn't open, grep or run anything on the file. No round-2 spec
    starts before the sealed commit exists.
 4. **At step C2** it's converted to `eval/lockbox-2.jsonl`:
@@ -88,4 +88,4 @@ Done when A2 and B2 hold, then C2 is run once, or earlier under D2.
 - A different embedding model, a reranker (see `rulebook-rerank.md`) or a new LLM provider.
 
 ## Result
-Not started: waiting for the sealed lockbox commit.
+Sealed lockbox committed in `a3e3c4c` (2026-12-04), before any round-2 fix. Spec 1 next.

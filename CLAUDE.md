@@ -29,6 +29,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - Evaluate follow-up rewriting, raw vs rewritten retrieval (needs `LLM_API_KEY`; not with
   `--questions`/`--answers`): `uv run yugioh-rag eval --followups [PATH] [--k N] [--source S]...
   [--max-distance X] [--no-name-match] [--out FILE] [--verbose]` (default `eval/followups.jsonl`)
+- Web demo (Streamlit, run from the repo root; theme in `.streamlit/config.toml`):
+  `uv run yugioh-rag web [--port N]`. Deploy guide: `deploy/streamlit/README.md`. After any
+  dependency change, regenerate `deploy/streamlit/requirements.txt` (command in that guide; CI checks it).
 - `--k` (search/ask/chat/eval) defaults to 5 rulebook hits and 4 per card source; `--k N` sets N
   for every source.
 
@@ -59,6 +62,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - `src/yugioh_rag/answer.py` - retrieve, prompt the LLM with numbered sources, parse citations
 - `src/yugioh_rag/conversation.py` - chat history (last 3 turns) and the LLM rewrite of a
   follow-up into a standalone question; the answering call never sees the history
+- `src/yugioh_rag/web.py` - Streamlit chat demo; `demo.py` - its usage limits, input checks and
+  source rendering (no UI import); `remote_index.py` - download + SHA-256 check of the prebuilt
+  index for the hosted demo (`docs/specs/web-demo.md`)
 - `src/yugioh_rag/evaluation.py` - load labeled questions, score retrieval (hit rate, recall, MRR,
   noise), deterministic answer checks, ASCII report and JSON results
 - `eval/questions.jsonl` - hand-labeled eval questions (labels are source + title; optional
@@ -82,6 +88,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   its provider module, so the model can be swapped.
 - Only `retrieval/embed.py` imports `fastembed`; everything else uses the `Embedder` protocol.
 - Only `llm/deepseek.py` imports `openai` (a test enforces this).
+- Only `web.py` imports `streamlit` (a test enforces this). `streamlit` is the optional `demo`
+  extra, also pulled into the `dev` group so `uv sync` covers the web module in checks.
+- The rulebook (© Konami) and the index built from it are never committed or made public.
 
 ## Definition of done
 1. The change does what was asked, including edge cases (empty input, errors).

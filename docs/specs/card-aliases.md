@@ -94,4 +94,33 @@ counts toward the finish line's stop rule D.
   `name`.
 
 ## Result
-Not run yet.
+**Adopted**, with one gate deviation recorded below and accepted by the user. Run at `a518a15`
+(58 aliases, all kept on the real index).
+
+| gate item | baseline | with aliases | target |
+|---|---|---|---|
+| hard: nickname hit rate | 3/7 | **7/7** | ≥ 6/7 |
+| hard: overall hit / recall / MRR | 0.82 / 0.80 / 0.69 | **0.94 / 0.92 / 0.83** | hit ≥ 0.88 |
+| hard: evidence | 20/26 | 22/26 | |
+| hard: questions with no alias | | identical hits (all 27) | identical |
+| main set | 1.00 / 0.98 / 0.90 / 13/13 | same, identical hits | same |
+| hard answers (2 runs, identical) | cites 0.82, verdict 24/28 | **cites 0.94, verdict 25/28** | ≥ 0.88, ≥ 24/28 |
+| invalid citations | 0.00 | 0.00 | 0.00 |
+| follow-ups, rewritten (live) | 1.00 | **0.92** | 1.00 |
+
+- **Follow-up deviation:** the miss is `fu-nibiru-monk`. In this run the LLM rewrote "when it
+  resolves" to "when its effect resolves" without naming Nibiru. Replaying the saved rewrites
+  through retrieval without calling the LLM gives the same result with and without aliases: 13/13
+  for both earlier runs' rewrites (`followups-1/2.json`), and 12/13 for this run's. So the aliases
+  don't change follow-up retrieval. The miss shows the rewrite itself can drop the card it refers
+  to, which is a known issue for a later spec.
+- **Main-set flake:** one main-set run had a different 4th card_rulings filler hit for
+  `first-turn-draw` (Duel Tower instead of Draw Discharge, both irrelevant). It didn't reproduce:
+  three no-alias runs and a second alias run all agree. It's likely nondeterminism in the
+  approximate vector search near the end of the candidate list, not checked further.
+- **Still missed on the hard set:** `beginner-no-cards-left`, `beginner-removed-card-next-game` (the
+  card NEXT; spec 2), partial recall on `rai-oh-monster-reborn` and `dark-ruler-chain-trap`.
+  `droll-cost-refund` is still answered "not covered", and `nickname-called-by-hand-copy` now
+  retrieves Called by the Grave but answers "yes" (expected "no") in both runs.
+- **Finish line A after this spec:** every target is met except the beginner category hit rate
+  (0.67, target ≥ 0.80).

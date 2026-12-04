@@ -66,6 +66,9 @@ At most 4 specs. Each has its own spec file, a gate fixed before its runs, and i
    Gated on two live `eval --followups` runs, because the rewrite itself is what changes.
 4. **Plain-word mapping** before the rulebook search. It's last because it carries the most
    overfit risk.
+   **Run before spec 3** (`docs/specs/plain-words.md`), decided by the user after spec 2 missed.
+   It's the only remaining lever for beginner 5/6, and possibly for verdict 26/28 as well. Spec 3
+   only guards B2.
 
 **Stop rule D2:** stop after two gate misses in a row, when only data-gap or label misses are left,
 or after 4 specs. Then go to C2.

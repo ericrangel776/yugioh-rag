@@ -99,6 +99,34 @@ Done when A2 and B2 hold, then C2 is run once, or earlier under D2.
 - Its numbers are reported as they come out. They're the round's generalization result, because the
   questions were blind to every fix.
 
+## C2 labeling (`eval/lockbox-2.jsonl`, frozen before its run)
+The sealed file was opened for the first time after the finish line was met. Questions were copied
+exactly, and labels, verdicts and evidence come from grepping `data/processed/chunks.jsonl`, with
+no retrieval run. The user reviewed the decisions below. **12 of 20 questions are kept:** 5
+beginner, 4 ruling, 1 ruling+rule and 2 other, including 9 with a yes/no verdict.
+
+Dropped, because the answer isn't in the data:
+| sealed question | reason |
+|---|---|
+| beginner: looking at the opponent's hidden (face-down) cards | the data lists what is public knowledge, but nothing says Set cards are private |
+| ruling: Call of the Haunted after Book of Moon flips its monster | no ruling covers Call of the Haunted with a face-down target |
+| ruling: Gameciel's Tribute after Solemn Judgment | no ruling on a Tribute paid for a summon procedure; only another card's (Fantastic Striborg) |
+| ruling+rule: Sangan banished by D.D. Crow mid-chain | the "must still be in the trigger location" rule isn't in the data |
+| ruling+rule: Peten as Synchro Material | no ruling on Peten or "When" effects of Synchro Material outside a chain |
+| ruling+rule: Pot of Desires negated, then a second copy | no Pot of Desires ruling, and the sealed answer (yes) conflicts with analogous rulings (Doomcaliber Knight / Snapdragon, Chronomaly Crystal Skull: a negated activation still counts) |
+| other: 50-minute round timer in Game 3 | tournament policy isn't in the data |
+| other: Maxx "C" in Master Duel vs the TCG | banlists aren't in the data |
+
+Kept but marked PARTIAL in `notes`: `lb2-beginner-flip-hidden-strength` (only card-by-card
+examples in Book of Moon's rulings) and `lb2-super-poly-psychic-end-punisher` (the card text gives
+the "unaffected" condition, but not that unaffected monsters can't be material). Results are
+reported with and without them.
+
+**Overfit thresholds, fixed before the run** (hard set: hit 0.97, verdict 26/28 = 0.93): the
+README says the tuning overfit if the lockbox hit rate is below 0.82 or its verdict accuracy is
+below 0.78. Caveats: all 9 verdicts are "no", and with 12 questions one question moves the hit
+rate by about 0.08.
+
 ## Out of scope
 - Editing `eval/hard.jsonl`, `eval/lockbox.jsonl`, `eval/questions.jsonl`, `eval/followups.jsonl`
   or the sealed file.

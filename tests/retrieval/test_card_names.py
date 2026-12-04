@@ -1,5 +1,6 @@
 import pytest
 
+from yugioh_rag.retrieval.card_aliases import CARD_ALIASES
 from yugioh_rag.retrieval.card_names import CardNameIndex, normalize_name
 
 TITLES = [
@@ -90,3 +91,55 @@ def test_no_names(index: CardNameIndex, question: str) -> None:
 
 def test_blank_titles_are_ignored() -> None:
     assert CardNameIndex(["???", ""]).match("??? what") == []
+
+
+# --- nicknames (aliases) ---
+
+ALIASES = {
+    "Called by": "Called by the Grave",
+    "Maxx": 'Maxx "C"',
+    "Mirror Force": "Raigeki",  # a real title: the title wins
+    "Nib": "Nibiru, the Primal Being",  # target not indexed
+    "Ra": "Raigeki",  # short: needs quotes, like a short title
+}
+
+
+@pytest.fixture
+def aliased() -> CardNameIndex:
+    return CardNameIndex(TITLES, ALIASES)
+
+
+def test_alias_resolves_to_its_card(aliased: CardNameIndex) -> None:
+    assert aliased.match("Can I chain Called by to it?") == ["called by the grave"]
+
+
+def test_alias_matching_is_case_insensitive(aliased: CardNameIndex) -> None:
+    assert aliased.match("Does MAXX draw for my opponent?") == ["maxx c"]
+
+
+def test_full_title_beats_its_alias(aliased: CardNameIndex) -> None:
+    assert aliased.match("Called by the Grave on Maxx") == ["called by the grave", "maxx c"]
+
+
+def test_alias_and_full_title_give_one_entry(aliased: CardNameIndex) -> None:
+    assert aliased.match('Maxx or Maxx "C"?') == ["maxx c"]
+
+
+def test_alias_equal_to_a_real_title_is_ignored(aliased: CardNameIndex) -> None:
+    assert aliased.match("When can Mirror Force be activated?") == ["mirror force"]
+
+
+def test_alias_whose_card_is_not_indexed_is_ignored(aliased: CardNameIndex) -> None:
+    assert aliased.match("Does Nib target?") == []
+
+
+def test_short_alias_needs_quotes(aliased: CardNameIndex) -> None:
+    assert aliased.match("Is Ra a god?") == []
+    assert aliased.match('Is "Ra" a god?') == ["raigeki"]
+
+
+def test_shipped_aliases_are_distinct_and_long_enough() -> None:
+    keys = [normalize_name(alias) for alias in CARD_ALIASES]
+    assert all(len(key.replace(" ", "")) >= 3 for key in keys)
+    assert len(set(keys)) == len(keys)
+    assert all(normalize_name(title) for title in CARD_ALIASES.values())

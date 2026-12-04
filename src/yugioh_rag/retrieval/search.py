@@ -9,6 +9,7 @@ from pathlib import Path
 from rank_bm25 import BM25Okapi
 
 from yugioh_rag.ingestion.models import SOURCES, Chunk, Source
+from yugioh_rag.retrieval.card_aliases import CARD_ALIASES
 from yugioh_rag.retrieval.card_names import CardNameIndex, normalize_name
 from yugioh_rag.retrieval.embed import Embedder
 from yugioh_rag.retrieval.index import COLLECTION, load_indexed_chunks, open_client
@@ -124,7 +125,7 @@ class Retriever:
         self._named_tokens: dict[str, list[str]] = {}  # chunk id -> BM25 tokens
         if name_match:
             named = [c for c in chunks if c.source in NAMED_SOURCES]
-            self._name_index = CardNameIndex(c.title for c in named)
+            self._name_index = CardNameIndex((c.title for c in named), CARD_ALIASES)
             for c in named:
                 self._named_ids.setdefault((c.source, normalize_name(c.title)), []).append(c.id)
                 self._named_tokens[c.id] = tokenize(c.title + " " + c.text)

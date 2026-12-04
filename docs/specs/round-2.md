@@ -103,4 +103,6 @@ Done when A2 and B2 hold, then C2 is run once, or earlier under D2.
 
 ## Result
 Sealed lockbox committed in `a3e3c4c` (2026-12-04), before any round-2 fix. Spec 1 dropped before
-any run (see Spec order). Spec 2 (answer polarity) in progress.
+any run (see Spec order). Spec 2 (answer polarity): gate missed with both wordings, prompt
+reverted; D2 miss #1 (`docs/specs/answer-polarity.md`, Result). A second miss in a row stops the
+round.

@@ -63,4 +63,21 @@ If both wordings miss, the prompt is reverted and this counts as gate miss #1 un
 - The four gate runs above.
 
 ## Result
-Not run yet.
+**Gate missed with both wordings.** The prompt is reverted (`4966b81`), so `SYSTEM_PROMPT` is
+the same as on main. This is gate miss #1 under D2 (spec 2 of 4; spec 1 was dropped before any
+run and isn't counted).
+
+| wording | hard verdict, run 1 / 2 | `nickname-called-by-hand-copy` | other changes | main set |
+|---|---|---|---|---|
+| 1: "must answer the question exactly as asked: ... negated, prevented or not allowed, begin with No" | 24/28 / 25/28 | yes / yes | `chimera-cyber-jar` flipped to yes in run 1 | run 1: all 1.00, no per-question change (run 2 stopped once wording 1 had missed) |
+| 2: "answers the question itself, not whether a rule applies: Yes means what the question asks about does happen or is allowed, and No means it does not" | 25/28 / 25/28 | yes / yes | none | not run (the hard set already missed) |
+
+Cites 0.94, invalid citations 0.00 and errors 0 in every run, and retrieval was identical to the
+baseline. Runs: `eval/runs/polarity-w1-*`, `polarity-w2-*`.
+
+What the answers show. With wording 1 the model still opened with Yes to agree with the general
+rule: "Yes. Under the general rule, the effect does not work, it is negated." With wording 2
+it contradicts itself in both runs: "Yes. The effect of the other copy ... does not work, it is
+negated." Its content is right each time and only the first word is wrong. The question has two
+clauses ("If they activate ... does that effect work?"), and the model seems to answer Yes to the
+"if" part. A prompt sentence doesn't fix it, and a narrower one would be fitting one question.

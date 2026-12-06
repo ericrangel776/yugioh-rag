@@ -16,8 +16,7 @@ does (step 8 of `docs/specs/web-demo.md`).
 - **No new code**: follow `deploy/streamlit/README.md` with the exact commands below. Fix any gap
   in the guide's text.
 - **Token**: a fine-grained token with Contents read-only on `yugioh-rag-data` only, expiring in
-  **90 days**. Record the expiry date so rotation isn't forgotten. **Changed 2026-12-06**: no
-  expiration instead (see Result).
+  **90 days**. Record the expiry date so rotation isn't forgotten.
 
 ## Out of scope
 - Any change under `src/` or `tests/`. If the local proof finds a bug in `remote_index.py` or
@@ -227,11 +226,10 @@ End to end, the step is done when all of these hold:
   `6cae6ba965c032f5f6d3495fa7f17debcc055f6c5ac8c97abf3d127baa61a0e1`. Members: `index/` only,
   one `index/chroma.sqlite3`, no `-wal`/`-shm`.
 - **Built from**: `main` at `9009fc0`, 25,081 chunks.
-- **Token**: fine-grained, Contents read-only on `yugioh-rag-data` only, **no expiration**. The
-  first token was made with a 30-day expiry (2027-01-05). Rather than a 90-day one, the decision
-  changed to a non-expiring token: an expiry would take the demo down on its next restart, and
-  the token can only read a repo that holds nothing but the index, so revocation is the guard.
-  GitHub removes tokens unused for a year; each cold start uses it. Rotation:
+- **Token**: fine-grained, Contents read-only on `yugioh-rag-data` only, 90 days, made
+  2026-12-06, so it **expires about 2027-03-06** (check the exact date on GitHub). The first token
+  had a 30-day expiry by mistake and was replaced. A new token in `.env` downloaded the index
+  into an empty dir (127,979,520 bytes, SHA-256 checked) in 4.7 s. Rotation:
   `deploy/streamlit/README.md` §3.
 - **Checks**:
   - `yugioh-rag index`: `added 0 / updated 0 / deleted 0 / unchanged 25081`.

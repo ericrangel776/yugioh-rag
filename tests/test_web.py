@@ -1,10 +1,15 @@
 """The Streamlit page, run headless with AppTest. Search and the LLM are fakes (no network)."""
 
+import hashlib
+import io
+import logging
 import re
 import subprocess
+import tarfile
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
+import httpx
 import pytest
 
 st = pytest.importorskip("streamlit")
@@ -23,6 +28,7 @@ from yugioh_rag.demo import (  # noqa: E402
 )
 from yugioh_rag.ingestion.models import Chunk, Source  # noqa: E402
 from yugioh_rag.llm import Completion, LLMError, Message  # noqa: E402
+from yugioh_rag.remote_index import ensure_index  # noqa: E402
 from yugioh_rag.retrieval.search import Hit  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "yugioh_rag"
@@ -98,6 +104,20 @@ def fresh_cache() -> Iterator[None]:
     st.cache_resource.clear()
     yield
     st.cache_resource.clear()
+
+
+@pytest.fixture(autouse=True)
+def restore_logging() -> Iterator[None]:
+    """`main()` runs setup_logging() in the pytest process; undo it so nothing leaks."""
+    saved = [
+        (log, log.level, list(log.handlers), log.propagate)
+        for log in (logging.getLogger("yugioh_rag"), logging.getLogger("httpx"))
+    ]
+    yield
+    for log, level, handlers, propagate in saved:
+        log.setLevel(level)
+        log.handlers[:] = handlers
+        log.propagate = propagate
 
 
 class FakeClock:
@@ -496,3 +516,49 @@ def test_new_conversation_keeps_human_cap_and_cooldown(monkeypatch: pytest.Monke
     assert app.session_state["asked"] == 1
     assert app.session_state["last_asked"] == last
     assert not app.chat_input[0].disabled
+
+
+def web_handlers() -> list[logging.Handler]:
+    package = logging.getLogger("yugioh_rag")
+    return [h for h in package.handlers if h.get_name() == web.LOG_HANDLER_NAME]
+
+
+def test_setup_logging_shows_index_download_info_without_the_token(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    token = "github_pat_never-printed"
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        info = tarfile.TarInfo("index/chroma.sqlite3")
+        info.size = 2
+        tar.addfile(info, io.BytesIO(b"db"))
+    archive = buffer.getvalue()
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, content=archive))
+    )
+    web.setup_logging()
+    index = tmp_path / "index"
+    url = "https://api.github.test/repos/o/r/releases/assets/1"
+    assert ensure_index(index, url, token, hashlib.sha256(archive).hexdigest(), client=client)
+    err = capsys.readouterr().err
+    assert "INFO yugioh_rag.remote_index: downloading the search index" in err
+    assert f"INFO yugioh_rag.remote_index: search index ready at {index}" in err
+    assert token not in err
+
+
+def test_setup_logging_twice_keeps_one_handler_and_leaves_root_alone() -> None:
+    root = logging.getLogger()
+    root_before = (root.level, list(root.handlers))
+    web.setup_logging()
+    web.setup_logging()
+    assert len(web_handlers()) == 1
+    assert logging.getLogger("yugioh_rag").level == logging.INFO
+    assert logging.getLogger("yugioh_rag").propagate is False
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert (root.level, list(root.handlers)) == root_before
+
+
+def test_page_reruns_do_not_add_log_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = start(monkeypatch, make_services())
+    ask(app, "Can I attack?")
+    assert len(web_handlers()) == 1

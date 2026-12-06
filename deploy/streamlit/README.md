@@ -75,11 +75,14 @@ rm -rf /tmp/yugioh-rag-remote
 YUGIOH_RAG_DATA_DIR=/tmp/yugioh-rag-remote uv run yugioh-rag web --port 8518
 ```
 
-Open http://localhost:8518 and ask a question. It must answer with citation chips. Afterwards
-`/tmp/yugioh-rag-remote/` holds `index/chroma.sqlite3` and `models/`, with no
-`.index-download-*` folder left. A restart must not download again (the index file's creation
-time stays the same). The `downloading the search index` INFO lines are not printed by the
-Streamlit process, so judge by the folder, not the log.
+Open http://localhost:8518 and ask a question. It must answer with citation chips. The first
+visit starts the download, and the server output must show
+`INFO yugioh_rag.remote_index: downloading the search index`, then
+`INFO yugioh_rag.remote_index: search index ready at ...` (Streamlit Cloud shows the same lines
+under Manage app). The token must never appear in it. Afterwards `/tmp/yugioh-rag-remote/` holds
+`index/chroma.sqlite3` and `models/`, with no `.index-download-*` folder left. A restart must
+not download again: no `downloading the search index` line, and the index file's creation time
+stays the same.
 
 To check the failure path, run once with a wrong checksum into another empty folder (real
 environment variables win over `.env`):

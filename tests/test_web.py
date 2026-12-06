@@ -1,0 +1,274 @@
+"""The Streamlit page, run headless with AppTest. Search and the LLM are fakes (no network)."""
+
+import re
+import subprocess
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+
+import pytest
+
+st = pytest.importorskip("streamlit")
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+from yugioh_rag import cli, web  # noqa: E402
+from yugioh_rag.answer import Answerer  # noqa: E402
+from yugioh_rag.demo import NO_KEY, UsageLimiter  # noqa: E402
+from yugioh_rag.ingestion.models import Chunk, Source  # noqa: E402
+from yugioh_rag.llm import Completion, LLMError, Message  # noqa: E402
+from yugioh_rag.retrieval.search import Hit  # noqa: E402
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "yugioh_rag"
+
+
+def hit(source: Source, title: str) -> Hit:
+    return Hit(Chunk(f"{source}-{title}", source, title, "chunk text never shown"), 0.01, 1, None)
+
+
+HITS = [hit("rulebook", "Battle Phase"), hit("card_rulings", "Rapid Warrior")]
+
+
+class FakeSearcher:
+    def __init__(self, hits: list[Hit]) -> None:
+        self.hits = hits
+        self.queries: list[str] = []
+
+    def search(
+        self, query: str, *, per_source: int | None = None, sources: Sequence[Source] | None = None
+    ) -> list[Hit]:
+        self.queries.append(query)
+        return list(self.hits)
+
+
+class FakeProvider:
+    name = "fake"
+    model = "fake-model"
+
+    def __init__(self, reply: str | Exception = "No, you cannot attack [1].") -> None:
+        self.reply = reply
+        self.calls = 0
+
+    def complete(self, messages: Sequence[Message], *, max_tokens: int = 1024) -> Completion:
+        self.calls += 1
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return Completion(self.reply, self.model, 10, 5)
+
+
+def make_services(
+    *,
+    hits: list[Hit] | None = None,
+    provider: FakeProvider | None = None,
+    hourly: int = 10,
+    daily: int = 100,
+    with_llm: bool = True,
+) -> web.Services:
+    searcher = FakeSearcher(HITS if hits is None else hits)
+    llm = (provider or FakeProvider()) if with_llm else None
+    return web.Services(
+        searcher=searcher,
+        provider=llm,
+        answerer=Answerer(searcher, llm) if llm else None,
+        limiter=UsageLimiter(hourly, daily),
+        hourly_limit=hourly,
+    )
+
+
+def run_app() -> None:
+    from yugioh_rag.web import main
+
+    main()
+
+
+@pytest.fixture(autouse=True)
+def fresh_cache() -> Iterator[None]:
+    st.cache_resource.clear()
+    yield
+    st.cache_resource.clear()
+
+
+def start(monkeypatch: pytest.MonkeyPatch, services: web.Services) -> AppTest:
+    monkeypatch.setattr(web, "SERVICES_FACTORY", lambda: services)
+    app = AppTest.from_function(run_app, default_timeout=10)
+    app.run()
+    assert not app.exception, app.exception
+    return app
+
+
+def ask(app: AppTest, question: str) -> AppTest:
+    app.chat_input[0].set_value(question).run()
+    assert not app.exception, app.exception
+    return app
+
+
+def texts(app: AppTest) -> str:
+    return "\n".join(str(m.value) for m in app.markdown)
+
+
+def test_page_shows_title_examples_and_sidebar(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = start(monkeypatch, make_services())
+    shown = [b.label for b in app.button if b.key and b.key.startswith("example_")]
+    assert sorted(shown) == sorted(web.EXAMPLES)  # AppTest lists them column by column
+    assert "Questions left today (all visitors): **100**" in texts(app)
+    assert "not affiliated with Konami" in texts(app)
+
+
+def test_question_gets_answer_with_badged_cited_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    services = make_services()
+    app = ask(start(monkeypatch, services), "Can I attack on my first turn?")
+    rendered = texts(app)
+    assert "No, you cannot attack [1]." in rendered
+    assert "RULEBOOK" in rendered and "RULING" in rendered
+    assert re.search(r"\[1\].*yr-cited", rendered)
+    assert "chunk text never shown" not in rendered
+    assert app.expander[0].label == "Sources (2)"
+    assert services.limiter.remaining_today() == 99
+
+
+def test_example_button_asks_that_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    services = make_services()
+    app = start(monkeypatch, services)
+    app.button(key="example_0").click().run()
+    assert not app.exception
+    assert web.EXAMPLES[0] in texts(app)
+    assert "No, you cannot attack [1]." in texts(app)
+    assert not [b for b in app.button if b.key and b.key.startswith("example_")]
+
+
+def test_blank_and_too_long_questions_are_refused_without_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    services = make_services()
+    app = start(monkeypatch, services)
+    ask(app, "x" * 301)
+    assert "limited to 300 characters" in texts(app)
+    assert isinstance(services.searcher, FakeSearcher)
+    assert services.searcher.queries == []
+    assert services.limiter.remaining_today() == 100
+
+
+def test_hourly_limit_gives_sources_only_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = FakeProvider()
+    services = make_services(provider=provider, hourly=1)
+    app = start(monkeypatch, services)
+    ask(app, "First question?")
+    ask(app, "Second question?")
+    rendered = texts(app)
+    assert "demo limit of 1 questions per hour" in rendered
+    assert provider.calls == 1
+    assert app.expander[-1].label == "Sources (2)"
+
+
+def test_llm_failure_gives_sources_and_refunds(monkeypatch: pytest.MonkeyPatch) -> None:
+    services = make_services(provider=FakeProvider(LLMError("timeout")))
+    app = ask(start(monkeypatch, services), "Can I attack?")
+    assert "language model is unavailable" in texts(app)
+    assert services.limiter.remaining_today() == 100
+
+
+def test_no_hits_is_not_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = FakeProvider()
+    services = make_services(hits=[], provider=provider)
+    app = ask(start(monkeypatch, services), "Best pizza topping?")
+    assert "No relevant rules" in texts(app)
+    assert provider.calls == 0
+    assert services.limiter.remaining_today() == 100
+
+
+def test_without_llm_key_runs_retrieval_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = start(monkeypatch, make_services(with_llm=False))
+    assert any(NO_KEY in str(i.value) for i in app.info)
+    ask(app, "Can I attack?")
+    assert app.expander[-1].label == "Sources (2)"
+
+
+def test_follow_up_uses_history_and_shows_rewrite(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = FakeProvider("Can Rapid Warrior attack directly?")  # also used as the answer
+    app = start(monkeypatch, make_services(provider=provider))
+    ask(app, "Tell me about Rapid Warrior.")
+    ask(app, "Can it attack directly?")
+    assert provider.calls == 3  # answer, rewrite, answer
+    assert "Searched as: Can Rapid Warrior attack directly?" in texts(app)
+
+
+def test_chat_messages_use_themed_icons_not_default_avatars(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = ask(start(monkeypatch, make_services()), "Can I attack?")
+    user, assistant = app.chat_message[0], app.chat_message[1]
+    assert (user.name, assistant.name) == ("user", "assistant")
+    assert "person" in user.avatar
+    assert "menu_book" in assistant.avatar
+
+
+def test_new_conversation_clears_messages(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = ask(start(monkeypatch, make_services()), "Can I attack?")
+    app.button(key="new_conversation").click().run()
+    assert not app.exception
+    assert not app.chat_message
+    assert app.session_state["conversation"] is None
+
+
+def test_index_failure_shows_error_and_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    from yugioh_rag.remote_index import IndexDownloadError
+
+    def broken() -> web.Services:
+        raise IndexDownloadError("index download failed: HTTP 404")
+
+    monkeypatch.setattr(web, "SERVICES_FACTORY", broken)
+    app = AppTest.from_function(run_app, default_timeout=10)
+    app.run()
+    assert not app.exception
+    assert "couldn't load its search index" in app.error[0].value
+    assert "404" not in app.error[0].value
+    assert not app.chat_input
+
+
+# --- module boundaries and the CLI ---
+
+
+def test_only_web_module_imports_streamlit() -> None:
+    pattern = re.compile(r"^\s*(import streamlit|from streamlit)\b", re.MULTILINE)
+    offenders = [
+        path.relative_to(SRC).as_posix()
+        for path in SRC.rglob("*.py")
+        if pattern.search(path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == ["web.py"]
+
+
+def test_cli_web_without_streamlit_explains_how_to_install(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: None)
+    assert cli.main(["web"]) == 1
+    assert "uv sync --extra demo" in capsys.readouterr().err
+
+
+def test_cli_web_runs_streamlit_on_web_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], check: bool) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    assert cli.main(["web", "--port", "8600"]) == 0
+    command = calls[0]
+    assert command[1:4] == ["-m", "streamlit", "run"]
+    assert Path(command[4]) == SRC / "web.py"
+    assert command[5:9] == ["--server.port", "8600", "--server.address", "localhost"]
+
+
+def test_cli_web_runs_headless_so_it_never_waits_for_the_email_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], check: bool) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    assert cli.main(["web"]) == 0
+    command = calls[0]
+    assert command[command.index("--server.headless") + 1] == "true"

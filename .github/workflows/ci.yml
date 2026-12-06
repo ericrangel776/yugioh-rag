@@ -35,6 +35,12 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
+      # Streamlit Community Cloud installs deploy/streamlit/requirements.txt, not uv.lock.
+      - name: Demo requirements match uv.lock
+        run: |
+          uv export --extra demo --no-dev --no-emit-project --no-hashes -o deploy/streamlit/requirements.txt
+          git diff --exit-code -- deploy/streamlit/requirements.txt
+
       # Same as the project's full check in CLAUDE.md.
       - name: Lint
         run: uv run ruff check .

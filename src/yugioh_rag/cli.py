@@ -2,6 +2,7 @@
 `eval`."""
 
 import argparse
+import importlib.util
 import io
 import json
 import logging
@@ -189,6 +190,12 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--verbose", action="store_true", help="List every question with its hits."
     )
+
+    web = sub.add_parser(
+        "web",
+        help="Run the Streamlit web demo locally (needs the demo extra; run from the repo root).",
+    )
+    web.add_argument("--port", type=int, default=8501, help="Port to serve on (default 8501).")
     return parser
 
 
@@ -791,6 +798,28 @@ def _unwritable_reason(out: Path) -> str | None:
     return None
 
 
+def _cmd_web(args: argparse.Namespace) -> int:
+    # find_spec checks without importing: only web.py imports streamlit.
+    if importlib.util.find_spec("streamlit") is None:
+        print("Install the demo extra: uv sync --extra demo", file=sys.stderr)
+        return 1
+    script = Path(__file__).with_name("web.py")
+    command = [
+        sys.executable,
+        "-m",
+        "streamlit",
+        "run",
+        str(script),
+        "--server.port",
+        str(args.port),
+        "--server.address",
+        "localhost",  # local only: the app spends the configured LLM key
+        "--server.headless",
+        "true",  # skips the first-run email prompt, which hangs when there is no terminal
+    ]
+    return subprocess.run(command, check=False).returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -833,6 +862,8 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("--followups cannot be combined with --questions or --answers")
             return _cmd_eval_followups(args, settings)
         return _cmd_eval(args, settings)
+    if args.command == "web":
+        return _cmd_web(args)
     return _cmd_ingest(args, settings)
 
 

@@ -1,0 +1,296 @@
+"""Streamlit chat demo: the only module that imports `streamlit`.
+
+Run locally from the repo root with `yugioh-rag web`. On Streamlit Community Cloud the entrypoint
+is `deploy/streamlit/streamlit_app.py`, which calls `main()`. The theme lives in
+`.streamlit/config.toml`; the small CSS below only styles this module's own classes.
+"""
+
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import httpx
+import streamlit as st
+
+from yugioh_rag.answer import Answerer, Searcher
+from yugioh_rag.config import load_settings
+from yugioh_rag.conversation import Conversation
+from yugioh_rag.demo import (
+    LLM_UNAVAILABLE,
+    NO_KEY,
+    UsageLimiter,
+    client_key,
+    limit_message,
+    sources_html,
+    validate_question,
+)
+from yugioh_rag.llm import LLMConfigError, LLMError, LLMProvider, make_provider
+from yugioh_rag.remote_index import IndexDownloadError, ensure_index
+from yugioh_rag.retrieval.embed import EmbedderError, FastEmbedder
+from yugioh_rag.retrieval.index import IndexNotFoundError
+from yugioh_rag.retrieval.search import IndexMismatchError, IndexReadError, Retriever
+
+logger = logging.getLogger(__name__)
+
+REPO_URL = "https://github.com/ericrangel776/yugioh-rag"
+EXAMPLES = (
+    "Can the player who goes first attack on their first turn?",
+    "Can Ash Blossom & Joyous Spring be activated during the Damage Step?",
+    "Can Monster Tokens be used as Xyz Material?",
+    "What happens if both players reach 0 LP at the same time?",
+)
+
+AVATARS = {"user": ":material/person:", "assistant": ":material/menu_book:"}
+
+CSS = """
+<style>
+.yr-title { font-family: "Cinzel", Georgia, serif; color: #C9A227; font-weight: 700;
+  letter-spacing: 0.04em; font-size: 2.1rem; margin: 0; line-height: 1.2; }
+.yr-tagline { color: #B9B4AC; margin: 0.25rem 0 0.75rem 0; }
+.yr-rule { border: 0; height: 1px; margin: 0 0 1rem 0;
+  background: linear-gradient(90deg, #C9A227, rgba(201, 162, 39, 0)); }
+.yr-src { padding: 3px 0; line-height: 1.6; }
+.yr-badge { display: inline-block; min-width: 4.8rem; text-align: center; padding: 0 8px;
+  border-radius: 999px; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.06em;
+  color: #0E1117; vertical-align: 1px; }
+.yr-rulebook { background: #C9A227; }
+.yr-ruling { background: #2DB3A0; }
+.yr-card { background: #E08A2E; }
+.yr-other { background: #A7ADB6; }
+.yr-num { color: #A7ADB6; font-variant-numeric: tabular-nums; }
+.yr-where { color: #A7ADB6; font-size: 0.85em; }
+.yr-cited { color: #C9A227; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.06em;
+  border: 1px solid #C9A227; border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+.yr-note { color: #B9B4AC; font-size: 0.85rem; }
+</style>
+"""
+
+
+@dataclass
+class Services:
+    """Built once per server process and shared by every browser session."""
+
+    searcher: Searcher
+    provider: LLMProvider | None  # None: no LLM key, so retrieval-only
+    answerer: Answerer | None
+    limiter: UsageLimiter
+    hourly_limit: int
+
+
+def _secret_vars() -> dict[str, str]:
+    """String values from Streamlit secrets (Community Cloud), or {} when there are none."""
+    try:
+        return {k: v for k, v in st.secrets.items() if isinstance(v, str)}
+    except FileNotFoundError:  # includes StreamlitSecretNotFoundError
+        return {}
+
+
+def build_services() -> Services:
+    settings = load_settings(extra_vars=_secret_vars())
+    index_dir = settings.data_dir / "index"
+    with httpx.Client(headers={"User-Agent": settings.user_agent}) as client:
+        ensure_index(
+            index_dir,
+            settings.index_url,
+            settings.index_token,
+            settings.index_sha256,
+            client=client,
+        )
+    retriever = Retriever(
+        index_dir,
+        FastEmbedder(settings.embed_model, settings.data_dir / "models"),
+        max_distance=settings.max_distance,
+        name_match=True,
+    )
+    provider: LLMProvider | None
+    try:
+        provider = make_provider(settings)
+    except LLMConfigError:
+        logger.warning("no usable LLM configuration; the demo runs retrieval-only")
+        provider = None
+    return Services(
+        searcher=retriever,
+        provider=provider,
+        answerer=Answerer(retriever, provider) if provider else None,
+        limiter=UsageLimiter(settings.demo_hourly_limit, settings.demo_daily_limit),
+        hourly_limit=settings.demo_hourly_limit,
+    )
+
+
+SERVICES_FACTORY: Callable[[], Services] = build_services  # tests swap in fakes
+
+
+@st.cache_resource(show_spinner=False)
+def _shared_services() -> Services:
+    return SERVICES_FACTORY()
+
+
+def _load_services() -> Services:
+    with st.spinner("Waking up: loading the rules index (first visit can take a minute)…"):
+        try:
+            return _shared_services()
+        except (
+            IndexDownloadError,
+            IndexNotFoundError,
+            IndexMismatchError,
+            IndexReadError,
+            EmbedderError,
+        ):
+            logger.exception("the demo could not load its search index")
+            st.error("The demo couldn't load its search index. Please try again in a few minutes.")
+            st.stop()
+            raise  # unreachable: st.stop() ends the script run
+
+
+def _session() -> dict[str, object]:
+    state = st.session_state
+    if "messages" not in state:
+        state["messages"] = []
+        state["conversation"] = None
+        state["session_id"] = uuid.uuid4().hex
+    return {"messages": state["messages"], "session_id": state["session_id"]}
+
+
+def _reset() -> None:
+    st.session_state["messages"] = []
+    st.session_state["conversation"] = None
+
+
+def _client() -> str:
+    headers = {k: v for k, v in st.context.headers.items()}
+    ip = st.context.ip_address
+    # A real server gives str | None; anything else (e.g. AppTest's stand-in) is ignored.
+    return client_key(
+        headers, ip if isinstance(ip, str) else None, str(st.session_state["session_id"])
+    )
+
+
+def _sources_reply(services: Services, question: str, note: str) -> dict[str, str]:
+    hits = services.searcher.search(question)
+    return {
+        "role": "assistant",
+        "content": note,
+        "sources": sources_html(hits),
+        "n": str(len(hits)),
+    }
+
+
+def respond(services: Services, question: str) -> dict[str, str]:
+    """The assistant message for one question: text, sources HTML and a source count."""
+    problem = validate_question(question)
+    if problem:
+        return {"role": "assistant", "content": problem, "sources": "", "n": "0"}
+    question = question.strip()
+    if services.answerer is None or services.provider is None:
+        return _sources_reply(services, question, NO_KEY)
+    client = _client()
+    decision = services.limiter.acquire(client)
+    if decision != "ok":
+        return _sources_reply(services, question, limit_message(decision, services.hourly_limit))
+    conversation = st.session_state.get("conversation")
+    if not isinstance(conversation, Conversation):
+        conversation = Conversation(services.answerer, services.provider)
+        st.session_state["conversation"] = conversation
+    try:
+        turn = conversation.ask(question)
+    except LLMError:
+        logger.exception("LLM call failed")
+        services.limiter.refund(client)
+        return _sources_reply(services, question, LLM_UNAVAILABLE)
+    answer = turn.answer
+    if answer.completion is None:  # no hits: the LLM answer call was skipped
+        services.limiter.refund(client)
+    content = answer.text
+    if turn.rewrite.changed:
+        content = f"{content}\n\n*Searched as: {turn.rewrite.question}*"
+    return {
+        "role": "assistant",
+        "content": content,
+        "sources": sources_html(answer.sources, answer.cited),
+        "n": str(len(answer.sources)),
+    }
+
+
+def _show(message: dict[str, str]) -> None:
+    with st.chat_message(message["role"], avatar=AVATARS.get(message["role"])):
+        st.markdown(message["content"])
+        if message.get("sources"):
+            with st.expander(f"Sources ({message['n']})"):
+                st.markdown(message["sources"], unsafe_allow_html=True)
+
+
+def _sidebar(services: Services) -> None:
+    with st.sidebar:
+        st.subheader("How it works")
+        st.markdown(
+            "- Hybrid search (local embeddings + BM25) finds rulebook sections, card text and "
+            "card rulings.\n"
+            "- An LLM answers **only** from those sources and cites them as [n].\n"
+            "- If nothing relevant is found, it says so instead of guessing."
+        )
+        st.subheader("Demo limits")
+        st.markdown(
+            f"{services.hourly_limit} questions per visitor per hour. "
+            f"Questions left today (all visitors): **{services.limiter.remaining_today()}**."
+        )
+        if st.button("New conversation", key="new_conversation", use_container_width=True):
+            _reset()
+            st.rerun()
+        st.subheader("Sources and credits")
+        st.markdown(
+            "- Card rulings: [Yugipedia](https://yugipedia.com/), CC BY-SA 4.0\n"
+            "- Card text: [YGOPRODeck](https://ygoprodeck.com/)\n"
+            "- Official rulebook © Konami\n\n"
+            f"[Source code on GitHub]({REPO_URL})"
+        )
+        st.markdown(
+            '<p class="yr-note">Unofficial fan project, not affiliated with Konami.</p>',
+            unsafe_allow_html=True,
+        )
+
+
+def main() -> None:
+    st.set_page_config(page_title="Yu-Gi-Oh Rules Assistant", page_icon="🃏", layout="centered")
+    st.html(CSS)
+    st.html(
+        '<h1 class="yr-title">YU-GI-OH RULES ASSISTANT</h1>'
+        '<p class="yr-tagline">Ask a rules question. Answers cite the rulebook, card text and '
+        "official rulings.</p>"
+        '<hr class="yr-rule">'
+    )
+    session = _session()
+    services = _load_services()
+    _sidebar(services)
+    if services.answerer is None:
+        st.info(NO_KEY)
+
+    messages = session["messages"]
+    assert isinstance(messages, list)
+    pending: str | None = None
+    if not messages:
+        st.caption("Try one of these:")
+        columns = st.columns(2)
+        for i, example in enumerate(EXAMPLES):
+            if columns[i % 2].button(example, key=f"example_{i}", use_container_width=True):
+                pending = example
+    for message in messages:
+        _show(message)
+
+    typed = st.chat_input("Ask about a rule or a card…")
+    question = typed if typed is not None else pending
+    if question is None:
+        return
+    user_message = {"role": "user", "content": question, "sources": "", "n": "0"}
+    messages.append(user_message)
+    _show(user_message)
+    with st.spinner("Searching the rules…"):
+        reply = respond(services, question)
+    messages.append(reply)
+    _show(reply)
+    if pending is not None:
+        st.rerun()  # redraw without the example buttons
+
+
+if __name__ == "__main__":  # `streamlit run src/yugioh_rag/web.py`
+    main()

@@ -16,8 +16,14 @@ dependencies = [
 [project.scripts]
 yugioh-rag = "yugioh_rag.cli:main"
 
+[project.optional-dependencies]
+demo = [
+    "streamlit>=1.68",
+]
+
 [dependency-groups]
 dev = [
+    "yugioh-rag[demo]",  # the web demo's deps, so `uv sync` covers web.py in checks
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "ruff>=0.17.5",

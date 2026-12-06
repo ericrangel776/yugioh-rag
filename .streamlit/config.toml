@@ -1,0 +1,22 @@
+# Streamlit settings for the web demo ("Duel table" theme; docs/specs/web-demo.md).
+# Read by `streamlit run` from the repo root and by Streamlit Community Cloud.
+
+[theme]
+base = "dark"
+primaryColor = "#C9A227"             # antique gold
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#1A1F2E"
+textColor = "#E8E6E3"
+linkColor = "#E3C25A"
+borderColor = "#2A3142"
+baseRadius = "0.6rem"
+headingFont = "Cinzel:https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&display=swap"
+
+[theme.sidebar]
+backgroundColor = "#141925"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

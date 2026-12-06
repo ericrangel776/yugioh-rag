@@ -272,6 +272,7 @@ uv run yugioh-rag search "Can I chain to a Counter Trap?"     # retrieval only, 
 uv run yugioh-rag ask "Can Monster Tokens be used as Xyz Material?"
 uv run yugioh-rag chat                   # question loop; follow-ups use the last 3 questions
 uv run yugioh-rag eval                   # retrieval metrics (add --answers to check LLM answers)
+uv run yugioh-rag web                    # the web demo at http://localhost:8501 (run from the repo root)
 ```
 
 For a quick trial, `fetch --limit N` downloads rulings for only the first N cards. Every
@@ -294,6 +295,9 @@ environment variables take precedence. See `.env.example`.
 | `YUGIOH_RAG_MAX_DISTANCE` | `0.30` | cosine distance cutoff (`off` disables) |
 | `YUGIOH_RAG_USER_AGENT` | `yugioh-rag/0.1 (personal project)` | User-Agent for downloads |
 | `YUGIOH_RAG_REQUEST_DELAY` | `1.0` | seconds between download requests |
+| `YUGIOH_RAG_DEMO_HOURLY_LIMIT` | `10` | web demo: LLM-backed questions per visitor per hour |
+| `YUGIOH_RAG_DEMO_DAILY_LIMIT` | `200` | web demo: LLM-backed questions per UTC day, all visitors |
+| `YUGIOH_RAG_INDEX_URL`, `_TOKEN`, `_SHA256` | (none) | hosted demo only: where to download the prebuilt index when `data/index` is missing ([deploy guide](deploy/streamlit/README.md)) |
 
 ## Project layout
 
@@ -304,12 +308,16 @@ src/yugioh_rag/
   answer.py       retrieve, prompt with numbered sources, parse citations
   conversation.py chat history and follow-up rewriting
   evaluation.py   retrieval metrics, answer checks, reports
+  web.py          Streamlit web demo (the only module that imports streamlit)
+  demo.py         web demo usage limits, input checks, source rendering
+  remote_index.py download + verify the prebuilt index for the hosted demo
   ingestion/      fetch (network) and chunk (offline) the three sources
   retrieval/      embeddings, Chroma index, hybrid search, card-name matching
   llm/            provider interface + one module per vendor SDK
 tests/            pytest suite, no network (mocked at the provider boundary)
 eval/             labeled questions
 docs/specs/       one spec per feature or experiment, with measured results
+deploy/streamlit/ Streamlit Community Cloud entrypoint, pinned requirements, deploy guide
 ```
 
 ## Development

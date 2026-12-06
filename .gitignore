@@ -18,6 +18,7 @@ build/
 .env
 .env.*
 !.env.example
+.streamlit/secrets.toml
 
 # Local vector index (Chroma)
 data/index/

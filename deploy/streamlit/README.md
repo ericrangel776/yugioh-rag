@@ -97,8 +97,17 @@ not match, and `/tmp/yugioh-rag-badsha/` must have no `index/`. Delete both temp
 
 ## 4. Cap the LLM spend
 
-In the DeepSeek console, set a monthly spend limit or keep a small prepaid balance. The app also
-caps usage itself: `YUGIOH_RAG_DEMO_HOURLY_LIMIT` (default 10 per visitor) and
+DeepSeek billing is prepaid, and its docs describe no monthly spend limit or budget setting, so
+the cap is the balance itself:
+- On platform.deepseek.com, create an API key just for the demo (for example `streamlit-demo`)
+  and use it only as the app's `LLM_API_KEY` secret. If it is abused, revoke that key alone.
+- Top up a small amount (https://platform.deepseek.com/top_up), for example $5. Don't turn on
+  any automatic recharge. At the default daily cap (200 questions of about 3k input and 300
+  output tokens) the worst case is roughly $0.25 to $1 a day, depending on the model's price.
+- When the balance runs out, DeepSeek returns HTTP 402 and the demo replies with the sources only
+  ("The language model is unavailable right now"). Top up to restore answers; no reboot needed.
+
+The app also caps usage itself: `YUGIOH_RAG_DEMO_HOURLY_LIMIT` (default 10 per visitor) and
 `YUGIOH_RAG_DEMO_DAILY_LIMIT` (default 200 in total). Both reset when the app restarts.
 
 A "visitor" is the address in `X-Forwarded-For` at position `-YUGIOH_RAG_TRUSTED_PROXIES`
@@ -109,7 +118,7 @@ says how to check it.
 
 The "Start asking" button, the 8-second cooldown and the 30-question cap per browser session are
 friction only: a scripted browser can click the button and open new sessions. The daily cap and
-the DeepSeek spend limit are the real cost guards.
+the small DeepSeek balance are the real cost guards.
 
 ## 5. Deploy
 
@@ -145,7 +154,8 @@ Rebuild it, repeat steps 1 and 2 with a new release tag, update `YUGIOH_RAG_INDE
 - **"The demo couldn't load its search index"**: the logs name the cause, for example HTTP 404
   (wrong URL or token scope), HTTP 401 (expired token) or a SHA-256 mismatch (wrong checksum
   secret). The token is never logged.
-- **No answers, only sources**: `LLM_API_KEY` is missing or invalid, or the daily cap was reached.
-  The sidebar shows the questions left today.
+- **No answers, only sources**: `LLM_API_KEY` is missing or invalid, the daily cap was reached,
+  or the DeepSeek balance ran out (HTTP 402 in the logs; top up). The sidebar shows the questions
+  left today.
 - **Default Streamlit colors instead of the dark gold theme**: Cloud didn't read
   `.streamlit/config.toml` from the repo root. Copy it to `deploy/streamlit/.streamlit/config.toml`.

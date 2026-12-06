@@ -233,6 +233,12 @@ class StreamingProvider(LLMProvider, Protocol):
    both runs, and no main-set answer starts with `OFF_TOPIC_REPLY`. On a fail: change `GUARD` (not
    the set), re-run both, and record every attempt in Result below. Stop after 3 failed rounds and
    bring it to the user.
+   **Clarified before any run (user, 2026-12-06):** the main set has 5 off-topic questions
+   (pizza, chess, weather, Pokemon, MTG). Under the demo prompt they may answer with either the
+   "not covered" wording or `OFF_TOPIC_REPLY`. The "no answer starts with `OFF_TOPIC_REPLY`" rule
+   and the 1.00 answer metrics (cites_expected, no invalid citations, verdict_ok, no errors) apply
+   to the on-topic questions; each off-topic question must be "not covered" (`says_not_covered`) or
+   start with `OFF_TOPIC_REPLY`. Judged from the `--out` JSON; `says_not_covered` is unchanged.
 10. **Browser check + docs.** `uv run yugioh-rag web`: start gate, a streamed answer with chips and
     badge, previews, an off-topic question, the cooldown message, no console errors, and a
     screenshot. Update `deploy/streamlit/README.md` (`YUGIOH_RAG_TRUSTED_PROXIES`, and that the

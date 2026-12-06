@@ -43,6 +43,9 @@ from yugioh_rag.retrieval.search import Hit, IndexMismatchError, IndexReadError,
 
 logger = logging.getLogger(__name__)
 
+LOG_FORMAT = "%(levelname)s %(name)s: %(message)s"  # the CLI's format
+LOG_HANDLER_NAME = "yugioh_rag.web"
+
 REPO_URL = "https://github.com/ericrangel776/yugioh-rag"
 EXAMPLES = (
     "Can the player who goes first attack on their first turn?",
@@ -341,7 +344,25 @@ def _sidebar(services: Services) -> None:
         )
 
 
+def setup_logging() -> None:
+    """Show this package's INFO lines in the Streamlit process. Safe to call on every rerun.
+
+    Streamlit never configures the root logger, so without this the `yugioh_rag` INFO lines
+    (index download progress) are dropped. Only the package logger is touched.
+    """
+    package = logging.getLogger("yugioh_rag")
+    package.setLevel(logging.INFO)
+    if not any(h.get_name() == LOG_HANDLER_NAME for h in package.handlers):
+        handler = logging.StreamHandler()
+        handler.set_name(LOG_HANDLER_NAME)
+        handler.setFormatter(logging.Formatter(LOG_FORMAT))
+        package.addHandler(handler)
+    package.propagate = False  # printed once, even if a root handler is added later
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one INFO line per request is noise
+
+
 def main() -> None:
+    setup_logging()
     st.set_page_config(page_title="Yu-Gi-Oh Rules Assistant", page_icon="🃏", layout="centered")
     st.html(CSS)
     st.html(

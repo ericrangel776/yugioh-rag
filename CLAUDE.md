@@ -47,7 +47,8 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   fused with Reciprocal Rank Fusion per source. Hits per source default to rulebook 5,
   card_text 4, card_rulings 4 (`DEFAULT_PER_SOURCE`); `--k N` sets N for every source. Hits
   farther than cosine distance 0.30 from the query are dropped (`YUGIOH_RAG_MAX_DISTANCE` /
-  `--max-distance`, `off` disables). Cards named exactly in the question, or by a nickname in
+  `--max-distance`, `off` disables), except the top rulebook hit, which gets 0.025 more
+  (`TOP_RULEBOOK_MARGIN`, `docs/specs/rulebook-cutoff.md`). Cards named exactly in the question, or by a nickname in
   `retrieval/card_aliases.py` (hand-written; a real title always wins), are "named". One-word
   titles that are also lowercase words in rulebook/card text ("NEXT") are named only in exact case
   or quotes. Named cards replace the other card_text/card_rulings hits and skip the cutoff

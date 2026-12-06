@@ -141,3 +141,44 @@ All 7 must hold. A miss counts toward D3 and the change is reverted on this bran
   `eval --answers --out eval/runs/r3-cutoff-main-answers-1.json`.
 - Demo spot check: `uv run yugioh-rag search "What happens if both players reach 0 LP at the same time?"`
   shows "Let the Duel Begin!".
+
+## Result (2026-12-06, `cf31cee`): gate passed, kept
+Runs `eval/runs/r3-cutoff-*` (gitignored), default settings, pooled with the scratchpad `pool.py`.
+
+| # | gate | baseline | result | |
+|---|---|---|---|---|
+| 1 | boundary cases recovered | 0/3 | **3/3** | pass |
+| 2 | main retrieval: hit, recall, MRR, evidence, `offtopic_hits` | 1.00, 0.98, 0.90, 13/13, 1.40 | 1.00, 0.98, 0.90, 13/13, **1.40** | pass |
+| 3 | main answers (1 run): cites, invalid, `not_covered`, verdict | all 1.00 / 0.00 | all 1.00 / 0.00, 0 errors | pass |
+| 4 | per-set hit (hard, lockbox, lockbox-2) | 33, 12, 9 | 33, **13**, **11** | pass |
+| 5 | pooled verdict, run 1 / run 2 (≥ 40/49) | 41, 40 | **43, 43** | pass |
+| 5 | hard verdict (≥ 26/28) | 26, 26 | 26, 26 | pass |
+| 5 | pooled cites (≥ 54/60), invalid | 54, 0 | **57**, 0 (both runs) | pass |
+| 6 | follow-up replay | 13/13, 13/13 | 13/13, 13/13 | pass |
+| 7 | retrieval time per question | < 1 s | mean 0.37-0.48 s, max 0.56-0.78 s (3 timings; margin 0 gives the same) | pass |
+
+- Main MRR is 0.8963 both before and after (printed 0.90); main retrieval did not change at all.
+  `tribute-not-destroyed` was already a hit through its other label.
+- Retrieval changed for exactly the 3 boundary questions (miss -> hit). No question lost a hit.
+- Verdicts: `lockbox-beginner-mix-pile` and `lb2-beginner-zero-strength-fight` now get the
+  expected "no" (both were "no verdict" with no rulebook source), and
+  `lockbox-magicians-circle-empty-deck` was right in both runs (it flipped in the baseline). The
+  6 verdict misses left are all baseline misses: `droll-cost-refund`,
+  `nickname-called-by-hand-copy`, `lb2-beginner-flip-hidden-strength` (PARTIAL),
+  `lb2-beginner-stacked-underneath`, `lb2-super-poly-psychic-end-punisher` (PARTIAL),
+  `lb2-branded-fusion-ash`. No new verdict miss.
+- The demo question "What happens if both players reach 0 LP at the same time?" now gets
+  "Let the Duel Begin!" (0.322) as its first source.
+
+**A3 progress** (round finish line, not this gate), both runs alike:
+| metric | baseline | now | target |
+|---|---|---|---|
+| beginner hit | 8/14 | **11/14** | ≥ 11/14 (met) |
+| overall hit | 54/60 | **57/60** | ≥ 56/60 (met) |
+| verdict | 41/49 | 43/49 | ≥ 44/49 (one short) |
+| cites | 54/60 | 57/60 | ≥ 54/60 (met) |
+| invalid | 0 | 0 | 0 (met) |
+| hard alone | 0.97, 26/28 | 0.97, 26/28 | ≥ 0.97, ≥ 26/28 (met) |
+
+B3 holds (main set, follow-up replay, speed). A3 is one verdict short, so round 3 continues with
+spec 2 (beginner ranking) or spec 3 (verdict with the source present) before C3.

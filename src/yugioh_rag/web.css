@@ -33,9 +33,7 @@
 /* ---------- masthead ---------- */
 .yr-head { display: flex; flex-wrap: wrap; align-items: flex-end;
   justify-content: space-between; gap: 1.25rem 2rem; }
-.stApp p.yr-kicker { font-family: var(--yr-mono); font-size: 0.68rem; font-weight: 500;
-  letter-spacing: 0.2em; text-transform: uppercase; color: var(--yr-red); margin: 0 0 0.6rem; }
-.stApp p.yr-kicker-mute { color: var(--yr-mute); margin: 0.25rem 0 0.1rem; }
+.stApp p.yr-hint { font-size: 0.9rem; color: var(--yr-mute); margin: 0.4rem 0 0; }
 .yr-head h1.yr-title { font-family: var(--yr-display); font-weight: 800; text-transform: uppercase;
   font-size: clamp(2.6rem, 8vw, 4.6rem); line-height: 0.86; letter-spacing: 0.01em;
   margin: 0; padding: 0; color: var(--yr-bone); }
@@ -49,10 +47,8 @@
   border-bottom: 3px solid var(--yr-red); }
 .yr-lp-pad { color: var(--yr-dim); }
 .yr-tagline { color: var(--yr-mute); max-width: 34rem; margin: 1rem 0 0; line-height: 1.55; }
-.yr-hatch { height: 9px; margin: 1.4rem 0 0.4rem;
-  background: repeating-linear-gradient(-45deg, var(--yr-red) 0 2px, transparent 2px 8px);
-  -webkit-mask-image: linear-gradient(90deg, #000 35%, transparent);
-  mask-image: linear-gradient(90deg, #000 35%, transparent); }
+.yr-hatch { height: 9px; margin: 1.4rem 0 0.4rem; opacity: 0.6;
+  background: repeating-linear-gradient(-45deg, var(--yr-red) 0 2px, transparent 2px 8px); }
 
 /* ---------- buttons ---------- */
 .stButton button { border: 0; border-radius: 0; clip-path: var(--yr-chamfer);
@@ -71,7 +67,7 @@
   min-height: 4.2rem; padding: 0.7rem 1rem 0.7rem 1.1rem; }
 [class*="st-key-example_"] button > div { justify-content: flex-start; width: 100%; }
 [class*="st-key-example_"] button p { font-size: 0.92rem; line-height: 1.4; white-space: normal; }
-.stApp p.yr-gate { font-family: var(--yr-mono); font-size: 0.78rem; color: var(--yr-mute);
+.stApp p.yr-gate { font-size: 0.9rem; color: var(--yr-mute);
   margin: 0.5rem 0 0.4rem; }
 
 /* ---------- the chain: a spine of diamond nodes ---------- */
@@ -130,8 +126,7 @@
 [data-testid="stChatMessageContent"] [data-testid="stExpander"] summary { padding-left: 0;
   padding-right: 0; background: transparent; }
 [data-testid="stChatMessageContent"] [data-testid="stExpander"] summary p {
-  font-family: var(--yr-mono); font-size: 0.7rem; letter-spacing: 0.16em; text-transform: uppercase;
-  color: var(--yr-mute); }
+  font-size: 0.85rem; color: var(--yr-mute); }
 [data-testid="stChatMessageContent"] [data-testid="stExpander"] summary:hover p { color: var(--yr-red); }
 [data-testid="stExpanderDetails"] { padding-left: 0; padding-right: 0; }
 
@@ -170,8 +165,8 @@
 
 /* ---------- sidebar ---------- */
 [data-testid="stSidebar"] { background: #0e1014; border-right: 1px solid var(--yr-line); }
-[data-testid="stSidebar"] h3 { font-family: var(--yr-mono); font-size: 0.68rem; font-weight: 600;
-  letter-spacing: 0.2em; text-transform: uppercase; color: var(--yr-red); padding-bottom: 0.2rem; }
+[data-testid="stSidebar"] h3 { font-family: "IBM Plex Sans", sans-serif; font-size: 1rem; font-weight: 600; color: var(--yr-bone);
+  padding-bottom: 0.1rem; }
 [data-testid="stSidebar"] p, [data-testid="stSidebar"] li { font-size: 0.88rem;
   color: var(--yr-mute); }
 [data-testid="stSidebar"] strong { color: var(--yr-bone); }

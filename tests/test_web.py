@@ -173,7 +173,7 @@ def test_page_shows_title_examples_and_sidebar(monkeypatch: pytest.MonkeyPatch) 
     app = start(monkeypatch, make_services())
     shown = [b.label for b in app.button if b.key and b.key.startswith("example_")]
     assert sorted(shown) == sorted(web.EXAMPLES)  # AppTest lists them column by column
-    assert "Questions left today (all visitors): **100**" in texts(app)
+    assert "Each visitor can ask 10 questions an hour." in texts(app)
     assert "not affiliated with Konami" in texts(app)
 
 
@@ -561,7 +561,7 @@ def test_before_start_input_and_examples_are_disabled(monkeypatch: pytest.Monkey
     examples = [b for b in app.button if b.key and b.key.startswith("example_")]
     assert examples and all(b.disabled for b in examples)
     assert app.button(key="start").label == "Start asking"
-    assert "keeps scripts from using up" in texts(app)
+    assert "keeps bots from using up" in texts(app)
 
 
 def test_start_asking_enables_input_and_hides_the_button(monkeypatch: pytest.MonkeyPatch) -> None:

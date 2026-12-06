@@ -63,11 +63,10 @@ AVATARS = {"user": ":material/link:", "assistant": ":material/gavel:"}
 
 CSS = "<style>" + Path(__file__).with_name("web.css").read_text(encoding="utf-8") + "</style>"
 MASTHEAD = (
-    '<div class="yr-head"><div><p class="yr-kicker">Unofficial fan project</p>'
-    '<h1 class="yr-title"><span class="yr-title-a">Yu-Gi-Oh!</span>'
+    '<div class="yr-head"><div><h1 class="yr-title"><span class="yr-title-a">Yu-Gi-Oh!</span>'
     "<span>Rules Assistant</span></h1></div>{counter}</div>"
-    '<p class="yr-tagline">Put a question on the chain. Each answer resolves from the rulebook, '
-    "card text and official rulings, and cites them.</p>"
+    '<p class="yr-tagline">Ask how a card or rule works. Each answer cites the rulebook '
+    "sections, card text and rulings it used.</p>"
     '<div class="yr-hatch"></div>'
 )
 
@@ -321,15 +320,15 @@ def _sidebar(services: Services) -> None:
     with st.sidebar:
         st.subheader("How it works")
         st.markdown(
-            "- Hybrid search (local embeddings + BM25) finds rulebook sections, card text and "
-            "card rulings.\n"
-            "- An LLM answers **only** from those sources and cites them as [n].\n"
-            "- If nothing relevant is found, it says so instead of guessing."
+            "The app searches the rulebook, card text and card rulings two ways at once: local "
+            "embeddings for meaning and BM25 for exact words. An LLM then writes the answer from "
+            "what it found, and each number in the answer points to one of those sources.\n\n"
+            "If nothing relevant turns up, the answer says so."
         )
         st.subheader("Demo limits")
         st.markdown(
-            f"{services.hourly_limit} questions per visitor per hour. "
-            f"Questions left today (all visitors): **{services.limiter.remaining_today()}**."
+            f"Each visitor can ask {services.hourly_limit} questions an hour. Everyone shares "
+            "a daily pool, and the counter at the top shows what's left of it today."
         )
         if st.button("New conversation", key="new_conversation", use_container_width=True):
             _reset()
@@ -385,17 +384,15 @@ def main() -> None:
     human = bool(st.session_state.get("human"))
     if not human:
         st.markdown(
-            '<p class="yr-gate">Click to start: a quick check that keeps scripts from using up '
-            "the demo's daily question budget.</p>",
+            '<p class="yr-gate">Press the button to start. It keeps bots from using up the '
+            "questions everyone shares each day.</p>",
             unsafe_allow_html=True,
         )
         if st.button("Start asking", key="start", type="primary"):
             st.session_state["human"] = True
             st.rerun()
     if not messages:
-        st.markdown(
-            '<p class="yr-kicker yr-kicker-mute">Try one of these</p>', unsafe_allow_html=True
-        )
+        st.markdown('<p class="yr-hint">Try one of these:</p>', unsafe_allow_html=True)
         columns = st.columns(2)
         for i, example in enumerate(EXAMPLES):
             if columns[i % 2].button(

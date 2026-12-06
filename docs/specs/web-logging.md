@@ -72,3 +72,14 @@ def setup_logging() -> None:
   `rm -rf /tmp/yugioh-rag-logcheck && YUGIOH_RAG_DATA_DIR=/tmp/yugioh-rag-logcheck uv run yugioh-rag web --port 8518`.
   Open the page. The server output shows `downloading the search index`, then
   `search index ready at ...`, and never the token. Delete the folder afterwards.
+
+## Result
+- Full check: ruff, mypy clean; `pytest -q` 977 passed. The three new tests fail with
+  `setup_logging()` disabled.
+- Real run (2026-12-06), from the main checkout so its `.env` is used, with this branch's code:
+  `YUGIOH_RAG_DATA_DIR=/tmp/yugioh-rag-logcheck uv run --project <worktree> yugioh-rag web --port 8518`.
+  The first page visit printed `INFO yugioh_rag.remote_index: downloading the search index`, then
+  `INFO yugioh_rag.remote_index: search index ready at ...\yugioh-rag-logcheck\index`. No line
+  matched `github_pat`, `ghp_`, `bearer` or `authorization`, and no `httpx` lines. The temp
+  folder was deleted afterwards.
+- Not checked here: Streamlit Cloud's log panel (web-demo step 8).

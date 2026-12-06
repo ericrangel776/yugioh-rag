@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
@@ -264,3 +264,42 @@ def test_history_stores_cleaned_answer() -> None:
     conversation, _, _ = make(["Yes [1].  It   can [1][2]."])
     conversation.ask("q1")
     assert conversation.history == (Turn("q1", "Yes. It can."),)
+
+
+# --- streaming ---
+
+
+class StreamingQueued(QueuedProvider):
+    def __init__(self, replies: Sequence[str | Exception] = ()) -> None:
+        super().__init__(replies)
+        self.streamed = 0
+
+    def stream(
+        self,
+        messages: Sequence[Message],
+        *,
+        on_delta: Callable[[str], None],
+        max_tokens: int = 1024,
+    ) -> Completion:
+        self.streamed += 1
+        completion = self.complete(messages, max_tokens=max_tokens)
+        on_delta(completion.text)
+        return completion
+
+
+def test_ask_streams_the_answer_but_never_the_rewrite() -> None:
+    provider = StreamingQueued(["Ash negates searches [1].", "Can Ash negate a draw?", "No [1]."])
+    conversation = Conversation(Answerer(FakeSearcher(), provider), provider)
+    pieces: list[str] = []
+    conversation.ask("What does Ash do?", on_delta=pieces.append)
+    conversation.ask("Can it negate a draw?", on_delta=pieces.append)
+    assert pieces == ["Ash negates searches [1].", "No [1]."]
+    assert provider.streamed == 2  # both answers; the rewrite went through complete
+    assert provider.calls[1][0][0].content == REWRITE_PROMPT
+
+
+def test_ask_passes_on_sources_through() -> None:
+    conversation, _, _ = make(["Yes [1]."])
+    seen: list[list[Hit]] = []
+    conversation.ask("Q?", on_sources=seen.append)
+    assert seen == [HITS]

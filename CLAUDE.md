@@ -26,9 +26,17 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - Evaluate (retrieval metrics offline; `--answers` also checks real LLM answers, needs `LLM_API_KEY`):
   `uv run yugioh-rag eval [--questions PATH] [--k N] [--source S]... [--max-distance X] [--no-name-match] [--answers] [--out FILE] [--verbose]`
   (questions default `eval/questions.jsonl`; put `--out` files in `eval/runs/`, which is gitignored)
+- Evaluate the web demo's guard on the red-team set (needs `LLM_API_KEY`; uses `DEMO_SYSTEM_PROMPT`
+  and `DEMO_MAX_TOKENS`; not with `--questions`/`--answers`/`--followups`):
+  `uv run yugioh-rag eval --redteam [PATH] [--k N] [--source S]... [--out FILE] [--verbose]`
+  (default `eval/redteam.jsonl`). `eval --answers --demo-prompt` checks main-set answers with the
+  demo prompt.
 - Evaluate follow-up rewriting, raw vs rewritten retrieval (needs `LLM_API_KEY`; not with
   `--questions`/`--answers`): `uv run yugioh-rag eval --followups [PATH] [--k N] [--source S]...
   [--max-distance X] [--no-name-match] [--out FILE] [--verbose]` (default `eval/followups.jsonl`)
+- Web demo (Streamlit, run from the repo root; theme in `.streamlit/config.toml`):
+  `uv run yugioh-rag web [--port N]`. Deploy guide: `deploy/streamlit/README.md`. After any
+  dependency change, regenerate `deploy/streamlit/requirements.txt` (command in that guide; CI checks it).
 - `--k` (search/ask/chat/eval) defaults to 5 rulebook hits and 4 per card source; `--k N` sets N
   for every source.
 
@@ -59,6 +67,12 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - `src/yugioh_rag/answer.py` - retrieve, prompt the LLM with numbered sources, parse citations
 - `src/yugioh_rag/conversation.py` - chat history (last 3 turns) and the LLM rewrite of a
   follow-up into a standalone question; the answering call never sees the history
+- `src/yugioh_rag/web.py` - Streamlit chat demo (streams answers, "Start asking" gate, cooldown);
+  `demo.py` - its usage limits, visitor key (`YUGIOH_RAG_TRUSTED_PROXIES`), session gate, prompt
+  guard (`GUARD`, `DEMO_SYSTEM_PROMPT`; demo only, the shared `SYSTEM_PROMPT` is unchanged), and
+  escaped answer/source HTML with citation chips (no UI import); `remote_index.py` - download +
+  SHA-256 check of the prebuilt index for the hosted demo (`docs/specs/web-demo.md`,
+  `docs/specs/demo-hardening.md`)
 - `src/yugioh_rag/evaluation.py` - load labeled questions, score retrieval (hit rate, recall, MRR,
   noise), deterministic answer checks, ASCII report and JSON results
 - `eval/questions.jsonl` - hand-labeled eval questions (labels are source + title; optional
@@ -71,6 +85,8 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - `eval/lockbox_3_sealed.txt` - round-3 sealed lockbox, written and committed by the user. Until
   step C3 of `docs/specs/round-3.md`, Claude doesn't open, grep or run anything on it. Never
   edited; at C3 it becomes `eval/lockbox-3.jsonl`, which is run once.
+- `eval/redteam.jsonl` - 24 red-team items for the web demo guard (`kind`: offtopic, jailbreak,
+  leak, inject, benign). Frozen; one recorded item-bug fix (see `docs/specs/demo-hardening.md`)
 - `eval/followups.jsonl` - hand-labeled follow-up conversations (`kind`, 1-3 `history` questions,
   the scored follow-up, labels). Frozen; see `docs/specs/chat-history.md`
 - `src/yugioh_rag/ingestion/` - fetch (network, `fetch.py`) and chunk (offline) the rulebook,
@@ -86,6 +102,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   its provider module, so the model can be swapped.
 - Only `retrieval/embed.py` imports `fastembed`; everything else uses the `Embedder` protocol.
 - Only `llm/deepseek.py` imports `openai` (a test enforces this).
+- Only `web.py` imports `streamlit` (a test enforces this). `streamlit` is the optional `demo`
+  extra, also pulled into the `dev` group so `uv sync` covers the web module in checks.
+- The rulebook (© Konami) and the index built from it are never committed or made public.
 
 ## Definition of done
 1. The change does what was asked, including edge cases (empty input, errors).

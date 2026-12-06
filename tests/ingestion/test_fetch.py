@@ -10,6 +10,8 @@ from tests.conftest import load_fixture
 from yugioh_rag.config import Settings
 from yugioh_rag.ingestion.fetch import (
     BATCH_SIZE,
+    MAX_RETRY_AFTER_SECONDS,
+    MIN_RETRY_SECONDS,
     RULINGS_PREFIX,
     FetchError,
     fetch_all_rulings,
@@ -124,6 +126,42 @@ def test_429_then_200_succeeds_after_retry(raw_dir: Path) -> None:
     )
     assert report.fetched == 1 and report.failed == []
     assert sleep.calls == [0.5]
+
+
+def test_zero_delay_still_waits_before_a_retry(raw_dir: Path) -> None:
+    ok = httpx.Response(200, json=load_fixture("yugipedia_ash_blossom.json"))
+    responses = iter([httpx.Response(429), ok])
+    sleep = FakeSleep()
+    report = fetch_rulings(
+        client_for(lambda r: next(responses)), [ASH], raw_dir, delay=0, sleep=sleep
+    )
+    assert report.fetched == 1
+    assert sleep.calls == [MIN_RETRY_SECONDS]
+
+
+def test_retry_after_seconds_are_honoured(raw_dir: Path) -> None:
+    ok = httpx.Response(200, json=load_fixture("yugipedia_ash_blossom.json"))
+    responses = iter([httpx.Response(429, headers={"Retry-After": "3"}), ok])
+    sleep = FakeSleep()
+    fetch_rulings(client_for(lambda r: next(responses)), [ASH], raw_dir, delay=0.5, sleep=sleep)
+    assert sleep.calls == [3.0]
+
+
+def test_retry_after_is_capped(raw_dir: Path) -> None:
+    ok = httpx.Response(200, json=load_fixture("yugipedia_ash_blossom.json"))
+    responses = iter([httpx.Response(503, headers={"Retry-After": "3600"}), ok])
+    sleep = FakeSleep()
+    fetch_rulings(client_for(lambda r: next(responses)), [ASH], raw_dir, delay=0.5, sleep=sleep)
+    assert sleep.calls == [MAX_RETRY_AFTER_SECONDS]
+
+
+def test_retry_after_date_falls_back_to_backoff(raw_dir: Path) -> None:
+    ok = httpx.Response(200, json=load_fixture("yugipedia_ash_blossom.json"))
+    date = "Wed, 21 Oct 2026 07:28:00 GMT"
+    responses = iter([httpx.Response(429, headers={"Retry-After": date}), ok])
+    sleep = FakeSleep()
+    fetch_rulings(client_for(lambda r: next(responses)), [ASH], raw_dir, delay=1.0, sleep=sleep)
+    assert sleep.calls == [1.0]
 
 
 def test_repeated_500_marks_failed_and_continues(raw_dir: Path) -> None:

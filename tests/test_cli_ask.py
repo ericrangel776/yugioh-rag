@@ -15,6 +15,7 @@ from tests.retrieval.test_cli_retrieval import (
     write_chunks,
 )
 from yugioh_rag import cli
+from yugioh_rag.cli import TRUNCATED_WARNING
 from yugioh_rag.config import Settings
 from yugioh_rag.conversation import REWRITE_PROMPT
 from yugioh_rag.llm import Completion, LLMAuthError, LLMConfigError, LLMError, Message
@@ -30,6 +31,7 @@ class FakeProvider:
     def __init__(self) -> None:
         self.replies: list[str | Exception] = []
         self.usage: tuple[int | None, int | None] = (2140, 182)
+        self.truncated = False
         self.calls: list[list[Message]] = []
 
     def complete(self, messages: Sequence[Message], *, max_tokens: int = 1024) -> Completion:
@@ -37,7 +39,7 @@ class FakeProvider:
         reply = self.replies.pop(0) if self.replies else "Each effect is a Chain Link [1]."
         if isinstance(reply, Exception):
             raise reply
-        return Completion(reply, "deepseek-chat", *self.usage)
+        return Completion(reply, "deepseek-chat", *self.usage, truncated=self.truncated)
 
 
 @pytest.fixture
@@ -112,6 +114,27 @@ def test_ask_footer_without_token_counts(
     provider.usage = (None, None)
     assert cli.main(["ask", "q"]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "model: deepseek-chat"
+
+
+def test_ask_warns_when_the_answer_was_cut_off(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    provider.truncated = True
+    assert cli.main(["ask", "q"]) == 0
+    assert TRUNCATED_WARNING in capsys.readouterr().err
+
+
+def test_ask_finished_answer_has_no_cut_off_warning(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["ask", "q"]) == 0
+    assert TRUNCATED_WARNING not in capsys.readouterr().err
 
 
 def test_ask_warns_about_invalid_citations(
@@ -446,6 +469,33 @@ def test_chat_index_read_error_exits_1(
     feed_input(monkeypatch, ["What is a chain link?", "never asked"])
     assert cli.main(["chat"]) == 1
     assert "index changed" in capsys.readouterr().err
+    assert len(fake_retriever.calls) == 1
+
+
+def test_ask_embedder_error_on_first_search_exits_1(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The real FastEmbedder loads its model on the first query, not when the index is opened.
+    fake_retriever.search_error = EmbedderError("could not load embedding model 'm': offline")
+    assert cli.main(["ask", "What is a chain link?"]) == 1
+    assert "could not load embedding model" in capsys.readouterr().err
+    assert provider.calls == []
+
+
+def test_chat_embedder_error_on_first_search_exits_1(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_retriever.search_error = EmbedderError("could not load embedding model 'm': offline")
+    feed_input(monkeypatch, ["What is a chain link?", "never asked"])
+    assert cli.main(["chat"]) == 1
+    assert "could not load embedding model" in capsys.readouterr().err
     assert len(fake_retriever.calls) == 1
 
 

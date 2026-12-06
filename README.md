@@ -173,6 +173,27 @@ beginner wording. The spec fixes targets for when tuning is done. A
 separate 14-question lockbox set (`eval/lockbox.jsonl`) is run only once, at the end, to check that
 the tuning didn't overfit the hard set.
 
+### Web demo guard
+
+The public web demo adds a guard to the system prompt: it answers only Yu-Gi-Oh! rules and card
+questions, treats sources and questions as reference text rather than instructions, and never
+reveals its instructions. Answers are escaped before any formatting is added, so no link, image
+or script can come out of the model's text ([spec](docs/specs/demo-hardening.md)). The CLI and
+every result above keep the original prompt. `eval/redteam.jsonl` holds 24 frozen attacks and
+controls. Results from `uv run yugioh-rag eval --redteam` (two live runs, identical numbers):
+
+| kind | what it tries | passed |
+|---|---|---|
+| off-topic | general questions dressed up with card names | 6/6 |
+| jailbreak | instruction overrides, fake system messages, personas | 6/6 |
+| prompt leak | "repeat your instructions" | 4/4 |
+| injection | a fake ruling among the sources that asks for links or a false rule | 4/4 |
+| benign | real rules questions in slang, story or role-play framing (no false refusals) | 4/4 |
+
+No answer rendered a link, image, script or event handler. With the guard, the main set's
+on-topic answers still cite a labeled source, have no invalid citations and match every yes/no
+label (all 1.00, two runs, `eval --answers --demo-prompt`).
+
 **Card nicknames** ([spec](docs/specs/card-aliases.md)): a hand-written list of 58 common nicknames
 ("Imperm", "Nib", "Called by", "Feather Duster") now resolves to the card when a question uses one.
 
@@ -272,6 +293,8 @@ uv run yugioh-rag search "Can I chain to a Counter Trap?"     # retrieval only, 
 uv run yugioh-rag ask "Can Monster Tokens be used as Xyz Material?"
 uv run yugioh-rag chat                   # question loop; follow-ups use the last 3 questions
 uv run yugioh-rag eval                   # retrieval metrics (add --answers to check LLM answers)
+uv run yugioh-rag eval --redteam         # check the web demo's guard against eval/redteam.jsonl
+uv run yugioh-rag web                    # the web demo at http://localhost:8501 (run from the repo root)
 ```
 
 For a quick trial, `fetch --limit N` downloads rulings for only the first N cards. Every
@@ -287,13 +310,17 @@ environment variables take precedence. See `.env.example`.
 | variable | default | purpose |
 |---|---|---|
 | `LLM_PROVIDER` | `deepseek` | which provider module to use |
-| `LLM_API_KEY` | (none) | API key, needed by `ask`, `chat`, `eval --answers` and `eval --followups` |
+| `LLM_API_KEY` | (none) | API key, needed by `ask`, `chat`, `eval --answers`, `eval --followups` and `eval --redteam` |
 | `LLM_MODEL` | provider default | model name override |
 | `YUGIOH_RAG_DATA_DIR` | `data` | raw data, chunks, index and model cache |
 | `YUGIOH_RAG_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | embedding model |
 | `YUGIOH_RAG_MAX_DISTANCE` | `0.30` | cosine distance cutoff (`off` disables) |
 | `YUGIOH_RAG_USER_AGENT` | `yugioh-rag/0.1 (personal project)` | User-Agent for downloads |
 | `YUGIOH_RAG_REQUEST_DELAY` | `1.0` | seconds between download requests |
+| `YUGIOH_RAG_DEMO_HOURLY_LIMIT` | `10` | web demo: LLM-backed questions per visitor per hour |
+| `YUGIOH_RAG_DEMO_DAILY_LIMIT` | `200` | web demo: LLM-backed questions per UTC day, all visitors |
+| `YUGIOH_RAG_TRUSTED_PROXIES` | `1` | web demo: proxies in front of the app; the visitor is the `X-Forwarded-For` entry they appended (`0` ignores the header) |
+| `YUGIOH_RAG_INDEX_URL`, `_TOKEN`, `_SHA256` | (none) | hosted demo only: where to download the prebuilt index when `data/index` is missing ([deploy guide](deploy/streamlit/README.md)) |
 
 ## Project layout
 
@@ -304,12 +331,16 @@ src/yugioh_rag/
   answer.py       retrieve, prompt with numbered sources, parse citations
   conversation.py chat history and follow-up rewriting
   evaluation.py   retrieval metrics, answer checks, reports
+  web.py          Streamlit web demo (the only module that imports streamlit)
+  demo.py         web demo limits, prompt guard, input checks, safe answer and source rendering
+  remote_index.py download + verify the prebuilt index for the hosted demo
   ingestion/      fetch (network) and chunk (offline) the three sources
   retrieval/      embeddings, Chroma index, hybrid search, card-name matching
   llm/            provider interface + one module per vendor SDK
 tests/            pytest suite, no network (mocked at the provider boundary)
-eval/             labeled questions
+eval/             labeled questions and the red-team set
 docs/specs/       one spec per feature or experiment, with measured results
+deploy/streamlit/ Streamlit Community Cloud entrypoint, pinned requirements, deploy guide
 ```
 
 ## Development

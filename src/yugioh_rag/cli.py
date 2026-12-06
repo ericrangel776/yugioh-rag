@@ -530,7 +530,7 @@ def _cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
     except LLMAuthError:
         print(_auth_message(settings), file=sys.stderr)
         return 1
-    except IndexReadError as exc:
+    except (EmbedderError, IndexReadError) as exc:  # the model loads on the first search
         print(str(exc), file=sys.stderr)
         return 1
     except LLMError as exc:
@@ -578,7 +578,8 @@ def _cmd_chat(args: argparse.Namespace, settings: Settings) -> int:
         except LLMAuthError:
             print(_auth_message(settings), file=sys.stderr)
             return 1
-        except IndexReadError as exc:  # the index changed under the session; retrying won't help
+        # The index changed under the session, or the model can't load; retrying won't help.
+        except (EmbedderError, IndexReadError) as exc:
             print(str(exc), file=sys.stderr)
             return 1
         except LLMError as exc:  # one failed question should not end the session

@@ -345,3 +345,4 @@ LLM_UNAVAILABLE = (
     "The language model is unavailable right now. Here are the sources a full answer would use."
 )
 NO_KEY = "This copy of the demo has no LLM key configured, so it shows the retrieved sources only."
+SEARCH_UNAVAILABLE = "The search index is unavailable right now. Please try again in a few minutes."

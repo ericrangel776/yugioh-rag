@@ -449,6 +449,33 @@ def test_chat_index_read_error_exits_1(
     assert len(fake_retriever.calls) == 1
 
 
+def test_ask_embedder_error_on_first_search_exits_1(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The real FastEmbedder loads its model on the first query, not when the index is opened.
+    fake_retriever.search_error = EmbedderError("could not load embedding model 'm': offline")
+    assert cli.main(["ask", "What is a chain link?"]) == 1
+    assert "could not load embedding model" in capsys.readouterr().err
+    assert provider.calls == []
+
+
+def test_chat_embedder_error_on_first_search_exits_1(
+    data_dir: Path,  # noqa: F811
+    fake_retriever: type[FakeRetriever],  # noqa: F811
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_retriever.search_error = EmbedderError("could not load embedding model 'm': offline")
+    feed_input(monkeypatch, ["What is a chain link?", "never asked"])
+    assert cli.main(["chat"]) == 1
+    assert "could not load embedding model" in capsys.readouterr().err
+    assert len(fake_retriever.calls) == 1
+
+
 def test_ask_name_match_on_by_default(
     data_dir: Path,  # noqa: F811
     fake_retriever: type[FakeRetriever],  # noqa: F811

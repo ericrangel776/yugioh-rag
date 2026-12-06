@@ -23,13 +23,15 @@ from yugioh_rag.demo import (  # noqa: E402
     DEMO_SYSTEM_PROMPT,
     NO_KEY,
     OFF_TOPIC_REPLY,
+    SEARCH_UNAVAILABLE,
     SESSION_QUESTION_CAP,
     UsageLimiter,
 )
 from yugioh_rag.ingestion.models import Chunk, Source  # noqa: E402
 from yugioh_rag.llm import Completion, LLMError, Message  # noqa: E402
 from yugioh_rag.remote_index import ensure_index  # noqa: E402
-from yugioh_rag.retrieval.search import Hit  # noqa: E402
+from yugioh_rag.retrieval.embed import EmbedderError  # noqa: E402
+from yugioh_rag.retrieval.search import Hit, IndexReadError  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "yugioh_rag"
 
@@ -234,6 +236,73 @@ def test_no_hits_is_not_counted(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "No relevant rules" in texts(app)
     assert provider.calls == 0
     assert services.limiter.remaining_today() == 100
+
+
+def test_no_hit_follow_up_is_counted_because_the_rewrite_called_the_llm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FakeProvider()
+    services = make_services(provider=provider)
+    app = ask(start(monkeypatch, services), "Tell me about Rapid Warrior.")
+    assert isinstance(services.searcher, FakeSearcher)
+    services.searcher.hits = []
+    ask(app, "And the pizza?")
+    assert "No relevant rules" in texts(app)
+    assert provider.calls == 2  # answer, then the follow-up's rewrite
+    assert services.limiter.remaining_today() == 98
+
+
+class FailingSearcher(FakeSearcher):
+    def __init__(self, error: Exception) -> None:
+        super().__init__([])
+        self.error = error
+
+    def search(
+        self, query: str, *, per_source: int | None = None, sources: Sequence[Source] | None = None
+    ) -> list[Hit]:
+        self.queries.append(query)
+        raise self.error
+
+
+SEARCH_ERRORS = [
+    EmbedderError("could not load embedding model 'm': offline"),
+    IndexReadError("chunks ['x'] were added to or removed from the index"),
+]
+
+
+@pytest.mark.parametrize("error", SEARCH_ERRORS, ids=["embedder", "index-read"])
+def test_search_failure_shows_message_and_refunds(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    provider = FakeProvider()
+    searcher = FailingSearcher(error)
+    services = web.Services(
+        searcher=searcher,
+        provider=provider,
+        answerer=Answerer(searcher, provider),
+        limiter=UsageLimiter(10, 100),
+        hourly_limit=10,
+    )
+    app = ask(start(monkeypatch, services), "Can I attack?")
+    assert SEARCH_UNAVAILABLE in texts(app)
+    assert "offline" not in texts(app) and "added to or removed" not in texts(app)
+    assert provider.calls == 0
+    assert services.limiter.remaining_today() == 100
+
+
+@pytest.mark.parametrize("error", SEARCH_ERRORS, ids=["embedder", "index-read"])
+def test_search_failure_without_llm_key_shows_message(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    services = web.Services(
+        searcher=FailingSearcher(error),
+        provider=None,
+        answerer=None,
+        limiter=UsageLimiter(10, 100),
+        hourly_limit=10,
+    )
+    app = ask(start(monkeypatch, services), "Can I attack?")
+    assert SEARCH_UNAVAILABLE in texts(app)
 
 
 def test_without_llm_key_runs_retrieval_only(monkeypatch: pytest.MonkeyPatch) -> None:

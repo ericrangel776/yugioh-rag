@@ -17,7 +17,9 @@ from yugioh_rag.demo import (
     SESSION_QUESTION_CAP,
     UsageLimiter,
     answer_html,
+    chain_label,
     client_key,
+    counter_html,
     limit_message,
     plain_html,
     preview_text,
@@ -525,3 +527,20 @@ def test_session_gate_cap_wins_over_cooldown() -> None:
 
 def test_friction_settings() -> None:
     assert (MIN_SECONDS_BETWEEN_QUESTIONS, SESSION_QUESTION_CAP) == (8, 30)
+
+
+def test_chain_label_numbers_questions_and_resolutions() -> None:
+    assert "Chain link <b>03</b>" in chain_label("user", 3)
+    assert "yr-link-q" in chain_label("user", 3)
+    assert "Resolution <b>03</b>" in chain_label("assistant", 3)
+    assert "yr-link-a" in chain_label("assistant", 3)
+
+
+@pytest.mark.parametrize(
+    ("remaining", "pad", "digits"),
+    [(187, "0", "187"), (7, "000", "7"), (0, "000", "0"), (12345, "", "12345"), (-3, "000", "0")],
+)
+def test_counter_pads_to_four_digits(remaining: int, pad: str, digits: str) -> None:
+    shown = counter_html(remaining)
+    assert f'<span class="yr-lp-pad">{pad}</span>{digits}</span>' in shown
+    assert f'aria-label="{digits} questions left today"' in shown

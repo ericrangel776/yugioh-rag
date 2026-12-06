@@ -1,19 +1,21 @@
-# Streamlit settings for the web demo ("Duel table" theme; docs/specs/web-demo.md).
-# Read by `streamlit run` from the repo root and by Streamlit Community Cloud.
+# Streamlit settings for the web demo ("Chain Resolution" theme; the rest of it is
+# src/yugioh_rag/web.css). Read by `streamlit run` from the repo root and by Streamlit Community Cloud.
 
 [theme]
 base = "dark"
-primaryColor = "#C9A227"             # antique gold
-backgroundColor = "#0E1117"
-secondaryBackgroundColor = "#1A1F2E"
-textColor = "#E8E6E3"
-linkColor = "#E3C25A"
-borderColor = "#2A3142"
-baseRadius = "0.6rem"
-headingFont = "Cinzel:https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&display=swap"
+primaryColor = "#EF4135"             # signal red, the one accent
+backgroundColor = "#0B0C0F"
+secondaryBackgroundColor = "#13151A"
+textColor = "#EDE7DC"                # bone
+linkColor = "#EDE7DC"
+borderColor = "#262A32"
+baseRadius = "0.125rem"
+font = "IBM Plex Sans:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+codeFont = "IBM Plex Mono:https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&display=swap"
+headingFont = "Big Shoulders Display:https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800&display=swap"
 
 [theme.sidebar]
-backgroundColor = "#141925"
+backgroundColor = "#0E1014"
 
 [client]
 toolbarMode = "minimal"

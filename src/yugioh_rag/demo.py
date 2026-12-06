@@ -340,6 +340,24 @@ def sources_html(hits: Sequence[Hit], cited: Sequence[int] = ()) -> str:
     return "\n".join(source_line(n, hit, cited=n in marked) for n, hit in enumerate(hits, start=1))
 
 
+def chain_label(role: str, link: int) -> str:
+    """The small header over a chat message: questions are chain links, answers resolve them."""
+    if role == "user":
+        return f'<div class="yr-link yr-link-q">Chain link <b>{link:02d}</b></div>'
+    return f'<div class="yr-link yr-link-a">Resolution <b>{link:02d}</b></div>'
+
+
+def counter_html(remaining: int) -> str:
+    """Questions left today as a life-point style counter, zero-padded to four digits."""
+    digits = str(max(remaining, 0))
+    pad = "0" * max(4 - len(digits), 0)
+    return (
+        f'<div class="yr-lp" aria-label="{digits} questions left today">'
+        '<span class="yr-lp-label">Questions left today</span>'
+        f'<span class="yr-lp-num"><span class="yr-lp-pad">{pad}</span>{digits}</span></div>'
+    )
+
+
 def limit_message(decision: Decision, hourly: int) -> str:
     if decision == "client":
         return (

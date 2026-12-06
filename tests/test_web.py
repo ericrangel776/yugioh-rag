@@ -388,8 +388,24 @@ def test_chat_messages_use_themed_icons_not_default_avatars(
     app = ask(start(monkeypatch, make_services()), "Can I attack?")
     user, assistant = app.chat_message[0], app.chat_message[1]
     assert (user.name, assistant.name) == ("user", "assistant")
-    assert "person" in user.avatar
-    assert "menu_book" in assistant.avatar
+    assert "link" in user.avatar
+    assert "gavel" in assistant.avatar
+
+
+def test_messages_are_numbered_as_chain_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = ask(start(monkeypatch, make_services()), "Can I attack?")
+    app = ask(app, "What about on my second turn?")
+    labels = [str(m.markdown[0].value) for m in app.chat_message]
+    assert "Chain link <b>01</b>" in labels[0]
+    assert "Resolution <b>01</b>" in labels[1]
+    assert "Chain link <b>02</b>" in labels[2]
+    assert "Resolution <b>02</b>" in labels[3]
+
+
+def test_masthead_shows_questions_left_counter(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = start(monkeypatch, make_services())
+    shown = " ".join(str(h.proto.body) for h in app.get("html"))
+    assert '<span class="yr-lp-pad">0</span>100' in shown
 
 
 def test_new_conversation_clears_messages(monkeypatch: pytest.MonkeyPatch) -> None:

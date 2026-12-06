@@ -25,6 +25,8 @@ from yugioh_rag.demo import (
     LLM_UNAVAILABLE,
     NO_KEY,
     OFF_TOPIC_REPLY,
+    SEARCH_UNAVAILABLE,
+    TRUNCATED_NOTE,
     UsageLimiter,
     answer_html,
     client_key,
@@ -155,6 +157,9 @@ def build_services() -> Services:
 
 
 SERVICES_FACTORY: Callable[[], Services] = build_services  # tests swap in fakes
+# Search failures after startup: the embedding model loads on the first query, and the index
+# can change under a running process.
+SEARCH_ERRORS = (EmbedderError, IndexReadError)
 CLOCK: Callable[[], float] = time.monotonic  # for the per-session cooldown; tests swap it
 
 
@@ -214,8 +219,17 @@ def _message(role: str, content: str, body: str, sources: str = "", n: int = 0) 
     return {"role": role, "content": content, "html": body, "sources": sources, "n": str(n)}
 
 
+def _search_failed() -> dict[str, str]:
+    """The reply when search itself fails. Logged with the traceback; never shown to users."""
+    logger.exception("search failed")
+    return _message("assistant", SEARCH_UNAVAILABLE, plain_html(SEARCH_UNAVAILABLE))
+
+
 def _sources_reply(services: Services, question: str, note: str) -> dict[str, str]:
-    hits = services.searcher.search(question)
+    try:
+        hits = services.searcher.search(question)
+    except SEARCH_ERRORS:
+        return _search_failed()
     return _message("assistant", note, plain_html(note), sources_html(hits), len(hits))
 
 
@@ -268,16 +282,24 @@ def respond(
         logger.exception("LLM call failed")
         services.limiter.refund(client)
         return _sources_reply(services, question, LLM_UNAVAILABLE)
-    answer = turn.answer
-    if answer.completion is None:  # no hits: the LLM answer call was skipped
+    except SEARCH_ERRORS:
+        services.limiter.refund(client)
+        return _search_failed()
+    answer, rewrite = turn.answer, turn.rewrite
+    # Free only when no LLM call was made: no hits skips the answer call, but a follow-up's
+    # rewrite call (a fallback one included) has already been paid for.
+    if answer.completion is None and rewrite.completion is None and not rewrite.fallback:
         services.limiter.refund(client)
     content = answer.text
     if content.startswith(OFF_TOPIC_REPLY):  # counted: it cost an LLM call
         return _message("assistant", OFF_TOPIC_REPLY, plain_html(OFF_TOPIC_REPLY))
     body = verdict_badge(content) + answer_html(content, answer.sources)
-    if turn.rewrite.changed:
-        content = f"{content}\n\nSearched as: {turn.rewrite.question}"
-        body += f'<p class="yr-note"><em>Searched as: {html.escape(turn.rewrite.question)}</em></p>'
+    if answer.completion is not None and answer.completion.truncated:
+        content = f"{content}\n\n{TRUNCATED_NOTE}"
+        body += f'<p class="yr-note"><em>{html.escape(TRUNCATED_NOTE)}</em></p>'
+    if rewrite.changed:
+        content = f"{content}\n\nSearched as: {rewrite.question}"
+        body += f'<p class="yr-note"><em>Searched as: {html.escape(rewrite.question)}</em></p>'
     return _message(
         "assistant",
         content,

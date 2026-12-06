@@ -57,6 +57,14 @@ def test_negative_delay_raises(monkeypatch: pytest.MonkeyPatch) -> None:
         load_settings()
 
 
+@pytest.mark.parametrize("raw", ["nan", "inf", "Infinity"])
+def test_non_finite_delay_raises(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    # time.sleep(nan) and time.sleep(inf) fail mid-fetch; reject them when settings load.
+    monkeypatch.setenv("YUGIOH_RAG_REQUEST_DELAY", raw)
+    with pytest.raises(ValueError, match="YUGIOH_RAG_REQUEST_DELAY must be a finite number"):
+        load_settings()
+
+
 def test_embed_model_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("YUGIOH_RAG_EMBED_MODEL", "  BAAI/bge-base-en-v1.5 ")
     assert load_settings().embed_model == "BAAI/bge-base-en-v1.5"
@@ -130,6 +138,41 @@ def test_read_env_file_parses_comments_export_quotes_and_bom(tmp_path: Path) -> 
         "EMPTY": "",
         "WITH_EQUALS": "a=b",
     }
+
+
+def test_read_env_file_drops_inline_comments(tmp_path: Path) -> None:
+    path = tmp_path / "settings.env"
+    path.write_text(
+        "HOURLY=10   # LLM-backed questions per visitor per hour\n"
+        "TOKEN=           # read-only token for that URL; never commit it\n"
+        "TAB=x\t# after a tab\n"
+        'DOUBLE="a # b"  # the hash inside quotes stays\n'
+        "SINGLE='x' # note\n"
+        "HASH_IN_WORD=a#b\n"
+        "STARTS_WITH_HASH=#abc\n",
+        encoding="utf-8",
+    )
+    assert read_env_file(path) == {
+        "HOURLY": "10",
+        "TOKEN": "",
+        "TAB": "x",
+        "DOUBLE": "a # b",
+        "SINGLE": "x",
+        "HASH_IN_WORD": "a#b",
+        "STARTS_WITH_HASH": "#abc",
+    }
+
+
+def test_uncommented_env_example_lines_load(tmp_path: Path) -> None:
+    path = tmp_path / "settings.env"
+    path.write_text(
+        "YUGIOH_RAG_MAX_DISTANCE=0.30   # 'off' disables\n"
+        "YUGIOH_RAG_TRUSTED_PROXIES=2      # proxies in front of the app\n",
+        encoding="utf-8",
+    )
+    settings = load_settings(path)
+    assert settings.max_distance == 0.30
+    assert settings.trusted_proxies == 2
 
 
 @pytest.mark.parametrize("line", ["JUST_A_WORD", "=value"])

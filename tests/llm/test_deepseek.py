@@ -18,8 +18,9 @@ def make_response(
     usage: Any = None,
     choices: bool = True,
     model: str = "deepseek-chat",
+    finish_reason: str = "stop",
 ) -> SimpleNamespace:
-    choice = SimpleNamespace(message=SimpleNamespace(content=content))
+    choice = SimpleNamespace(message=SimpleNamespace(content=content), finish_reason=finish_reason)
     return SimpleNamespace(choices=[choice] if choices else [], usage=usage, model=model)
 
 
@@ -81,6 +82,15 @@ def test_completion_fields_from_response() -> None:
     assert completion.output_tokens == 30
 
 
+def test_reply_cut_at_max_tokens_is_marked_truncated() -> None:
+    response = make_response("It can be chained, but", finish_reason="length")
+    assert make_provider(FakeClient(response)).complete(MESSAGES).truncated is True
+
+
+def test_finished_reply_is_not_truncated() -> None:
+    assert make_provider(FakeClient()).complete(MESSAGES).truncated is False
+
+
 def test_missing_usage_gives_none_token_counts() -> None:
     completion = make_provider(FakeClient(make_response(usage=None))).complete(MESSAGES)
     assert completion.input_tokens is None
@@ -134,8 +144,9 @@ def chunk(
     usage: Any = None,
     model: str = "deepseek-chat",
     choices: bool = True,
+    finish_reason: str | None = None,  # the API sets it on the last content chunk only
 ) -> SimpleNamespace:
-    choice = SimpleNamespace(delta=SimpleNamespace(content=content))
+    choice = SimpleNamespace(delta=SimpleNamespace(content=content), finish_reason=finish_reason)
     return SimpleNamespace(choices=[choice] if choices else [], usage=usage, model=model)
 
 
@@ -182,6 +193,18 @@ def test_stream_sends_deltas_and_returns_the_completion() -> None:
             "stream_options": {"include_usage": True},
         }
     ]
+
+
+def test_stream_cut_at_max_tokens_is_marked_truncated() -> None:
+    stream = [chunk("It can be"), chunk(" chained, but", finish_reason="length")]
+    completion = make_provider(FakeClient(stream)).stream(MESSAGES, on_delta=lambda piece: None)
+    assert completion.truncated is True
+
+
+def test_finished_stream_is_not_truncated() -> None:
+    stream = [chunk("Yes"), chunk(" [1].", finish_reason="stop")]
+    completion = make_provider(FakeClient(stream)).stream(MESSAGES, on_delta=lambda piece: None)
+    assert completion.truncated is False
 
 
 def test_stream_without_usage_gives_none_token_counts() -> None:

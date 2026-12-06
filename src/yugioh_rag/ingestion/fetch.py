@@ -6,6 +6,7 @@ that ingestion can run offline and be re-run deterministically.
 
 import json
 import logging
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -26,6 +27,8 @@ YUGIPEDIA_API = "https://yugipedia.com/api.php"
 YUGIPEDIA_WIKI = "https://yugipedia.com/wiki/"
 TIMEOUT_SECONDS = 30.0
 MAX_RETRIES = 3
+MIN_RETRY_SECONDS = 0.5  # first backoff wait even when the request delay is 0
+MAX_RETRY_AFTER_SECONDS = 60.0  # longest Retry-After the fetcher will wait
 RULINGS_NAMESPACE = 3008
 RULINGS_PREFIX = "Card Rulings:"
 BATCH_SIZE = 50  # MediaWiki's limit on titles per query for normal clients
@@ -70,6 +73,17 @@ def write_json_atomic(path: Path, data: Any) -> None:
     tmp.replace(path)
 
 
+def _retry_after_seconds(response: httpx.Response) -> float:
+    """A Retry-After header given in seconds, capped; 0 when absent or an HTTP date."""
+    try:
+        seconds = float(response.headers.get("Retry-After", ""))
+    except ValueError:
+        return 0.0
+    if not math.isfinite(seconds) or seconds < 0:
+        return 0.0
+    return min(seconds, MAX_RETRY_AFTER_SECONDS)
+
+
 def _get_with_retry(
     client: httpx.Client,
     url: str,
@@ -78,8 +92,13 @@ def _get_with_retry(
     delay: float,
     sleep: Sleep,
 ) -> Any:
-    """GET url and return parsed JSON. Retries 429, 5xx and network errors with backoff."""
+    """GET url and return parsed JSON. Retries 429, 5xx and network errors with backoff.
+
+    The backoff starts at `delay` (at least MIN_RETRY_SECONDS) and doubles; a numeric
+    Retry-After header, capped at MAX_RETRY_AFTER_SECONDS, makes the wait longer.
+    """
     for attempt in range(MAX_RETRIES + 1):
+        retry_after = 0.0
         try:
             response = client.get(url, params=params)
         except httpx.TransportError as exc:
@@ -88,6 +107,7 @@ def _get_with_retry(
             status = response.status_code
             if status == 429 or status >= 500:
                 reason = f"HTTP {status}"
+                retry_after = _retry_after_seconds(response)
             elif status >= 400:
                 raise FetchError(f"HTTP {status} from {url}")
             else:
@@ -96,7 +116,7 @@ def _get_with_retry(
                 except ValueError as exc:
                     raise FetchError(f"invalid JSON from {url}") from exc
         if attempt < MAX_RETRIES:
-            wait = delay * 2**attempt
+            wait = max(max(delay, MIN_RETRY_SECONDS) * 2**attempt, retry_after)
             logger.warning("%s from %s; retrying in %.1fs", reason, url, wait)
             sleep(wait)
     raise FetchError(f"{reason} from {url} after {MAX_RETRIES} retries")

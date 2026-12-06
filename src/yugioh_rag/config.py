@@ -4,7 +4,9 @@ This is the single place that reads configuration and secrets. Other modules
 import settings from here instead of calling os.environ themselves.
 """
 
+import math
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,6 +41,28 @@ class Settings:
     index_sha256: str = ""  # expected SHA-256 of the index archive (lowercase hex)
 
 
+_INLINE_COMMENT_RE = re.compile(r"\s#")
+
+
+def _env_value(raw: str) -> str:
+    """A `.env` value without its inline comment or wrapping quotes.
+
+    A `#` after whitespace starts a comment (`KEY=10  # note` -> "10"), except inside a quoted
+    value (`KEY="a # b"  # note` -> "a # b"). A `#` with no space before it is kept (`a#b`).
+    """
+    value = raw.strip()
+    if value[:1] in ("'", '"'):
+        end = value.find(value[0], 1)
+        rest = value[end + 1 :].strip() if end != -1 else None
+        if rest is not None and (not rest or rest.startswith("#")):
+            return value[1:end]
+    if comment := _INLINE_COMMENT_RE.search(raw):  # raw keeps the space in `KEY= # note`
+        value = raw[: comment.start()].strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    return value
+
+
 def read_env_file(path: Path) -> dict[str, str]:
     """Parse a `.env` file of KEY=VALUE lines. A missing file gives an empty dict."""
     try:
@@ -56,10 +80,7 @@ def read_env_file(path: Path) -> dict[str, str]:
         key = key.strip()
         if not sep or not key:
             raise ValueError(f"{path}:{lineno}: expected KEY=VALUE")
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        values[key] = value
+        values[key] = _env_value(value)
     return values
 
 
@@ -78,6 +99,8 @@ def _read_float(name: str, raw: str, default: float) -> float:
         value = float(raw)
     except ValueError as exc:
         raise ValueError(f"{name} must be a number, got {raw!r}") from exc
+    if not math.isfinite(value):  # float() accepts "nan" and "inf"; time.sleep rejects them
+        raise ValueError(f"{name} must be a finite number, got {raw!r}")
     if value < 0:
         raise ValueError(f"{name} must not be negative, got {raw!r}")
     return value

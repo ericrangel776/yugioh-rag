@@ -56,11 +56,14 @@ only the API URL works with a token for a private repo.
 GitHub, Settings, Developer settings, Personal access tokens, **Fine-grained tokens**:
 - Repository access: **Only select repositories**, then `yugioh-rag-data`.
 - Permissions: **Contents: Read-only**. Nothing else.
-- Expiration: **90 days**. Note the date and set yourself a reminder. When the token expires the
-  demo can't download the index, which matters after a restart (HTTP 401 in the logs).
+- Expiration: **No expiration** (GitHub warns; that is expected). An expiring token would break
+  the demo on its next restart (HTTP 401 in the logs). The token can only read this one repo,
+  which holds nothing but the index, so revocation is the guard rather than an expiry date.
+  GitHub removes tokens unused for a year; every cold start uses this one.
 
-To rotate it: create a new token the same way, put it in the app's secrets
-(`YUGIOH_RAG_INDEX_TOKEN`) and in your local `.env`, then **Reboot app**. Delete the old token.
+To rotate it (if it may have leaked, or GitHub removed it): create a new token the same way, put
+it in the app's secrets (`YUGIOH_RAG_INDEX_TOKEN`) and in your local `.env`, then **Reboot app**.
+Delete the old token.
 
 ## Check the download locally
 

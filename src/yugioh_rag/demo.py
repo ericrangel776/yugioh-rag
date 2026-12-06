@@ -18,6 +18,8 @@ from yugioh_rag.evaluation import leading_verdict
 from yugioh_rag.retrieval.search import Hit
 
 MAX_QUESTION_CHARS = 300
+MIN_SECONDS_BETWEEN_QUESTIONS = 8  # per browser session (bot friction, not a cost guard)
+SESSION_QUESTION_CAP = 30  # per browser session
 PREVIEW_CHARS = 280
 PREVIEW_SOURCES = frozenset({"card_rulings", "card_text"})  # never the rulebook (© Konami)
 HOUR_SECONDS = 3600.0
@@ -157,6 +159,18 @@ def client_key(
     if connection:
         return f"ip:{connection}"
     return f"session:{session_id}"
+
+
+def session_gate(last_asked: float | None, asked: int, now: float) -> str | None:
+    """A message to show instead of answering when this browser session asks too much, or None.
+
+    Friction only: a new session starts over. The per-visitor and daily limits are the guard.
+    """
+    if asked >= SESSION_QUESTION_CAP:
+        return f"This session has reached {SESSION_QUESTION_CAP} questions. Start a new one later."
+    if last_asked is not None and now - last_asked < MIN_SECONDS_BETWEEN_QUESTIONS:
+        return "Please wait a few seconds between questions."
+    return None
 
 
 def validate_question(text: str) -> str | None:

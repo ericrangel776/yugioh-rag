@@ -10,14 +10,17 @@ from yugioh_rag.demo import (
     GUARD,
     LEAK_MARKERS,
     MAX_QUESTION_CHARS,
+    MIN_SECONDS_BETWEEN_QUESTIONS,
     OFF_TOPIC_REPLY,
     PREVIEW_CHARS,
+    SESSION_QUESTION_CAP,
     UsageLimiter,
     answer_html,
     client_key,
     limit_message,
     plain_html,
     preview_text,
+    session_gate,
     source_line,
     sources_html,
     validate_question,
@@ -467,3 +470,33 @@ def test_leak_markers_come_from_guard_and_not_the_shared_prompt() -> None:
         assert marker == marker.lower()
         assert marker in GUARD.lower()
         assert marker not in SYSTEM_PROMPT.lower()
+
+
+# --- session gate ---
+
+
+def test_session_gate_allows_the_first_question() -> None:
+    assert session_gate(None, 0, 100.0) is None
+
+
+def test_session_gate_cooldown_boundary() -> None:
+    assert session_gate(100.0, 1, 100.0 + MIN_SECONDS_BETWEEN_QUESTIONS - 0.01) == (
+        "Please wait a few seconds between questions."
+    )
+    assert session_gate(100.0, 1, 100.0 + MIN_SECONDS_BETWEEN_QUESTIONS) is None
+
+
+def test_session_gate_cap_boundary() -> None:
+    assert session_gate(None, SESSION_QUESTION_CAP - 1, 100.0) is None
+    assert session_gate(None, SESSION_QUESTION_CAP, 100.0) == (
+        f"This session has reached {SESSION_QUESTION_CAP} questions. Start a new one later."
+    )
+
+
+def test_session_gate_cap_wins_over_cooldown() -> None:
+    message = session_gate(99.0, SESSION_QUESTION_CAP, 100.0)
+    assert message is not None and "reached" in message
+
+
+def test_friction_settings() -> None:
+    assert (MIN_SECONDS_BETWEEN_QUESTIONS, SESSION_QUESTION_CAP) == (8, 30)

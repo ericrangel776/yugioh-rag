@@ -7,6 +7,7 @@ is `deploy/streamlit/streamlit_app.py`, which calls `main()`. The theme lives in
 
 import html
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from yugioh_rag.demo import (
     client_key,
     limit_message,
     plain_html,
+    session_gate,
     sources_html,
     validate_question,
     verdict_badge,
@@ -149,6 +151,7 @@ def build_services() -> Services:
 
 
 SERVICES_FACTORY: Callable[[], Services] = build_services  # tests swap in fakes
+CLOCK: Callable[[], float] = time.monotonic  # for the per-session cooldown; tests swap it
 
 
 @st.cache_resource(show_spinner=False)
@@ -179,6 +182,9 @@ def _session() -> dict[str, object]:
         state["messages"] = []
         state["conversation"] = None
         state["session_id"] = uuid.uuid4().hex
+        state["human"] = False  # set by the "Start asking" button
+        state["asked"] = 0  # questions past the session gate; kept by "New conversation"
+        state["last_asked"] = None
     return {"messages": state["messages"], "session_id": state["session_id"]}
 
 
@@ -222,6 +228,13 @@ def respond(
     if problem:
         return _message("assistant", problem, plain_html(problem))
     question = question.strip()
+    state = st.session_state
+    now = CLOCK()
+    gate = session_gate(state.get("last_asked"), int(state.get("asked", 0)), now)
+    if gate:  # before the limiter: no search, no LLM call, nothing counted
+        return _message("assistant", gate, plain_html(gate))
+    state["last_asked"] = now
+    state["asked"] = int(state.get("asked", 0)) + 1
     if services.answerer is None or services.provider is None:
         return _sources_reply(services, question, NO_KEY)
     client = _client(services.trusted_proxies)
@@ -345,16 +358,28 @@ def main() -> None:
     messages = session["messages"]
     assert isinstance(messages, list)
     pending: str | None = None
+    human = bool(st.session_state.get("human"))
+    if not human:
+        st.markdown(
+            '<p class="yr-note">Click to start: a quick check that keeps scripts from using up '
+            "the demo's daily question budget.</p>",
+            unsafe_allow_html=True,
+        )
+        if st.button("Start asking", key="start", type="primary"):
+            st.session_state["human"] = True
+            st.rerun()
     if not messages:
         st.caption("Try one of these:")
         columns = st.columns(2)
         for i, example in enumerate(EXAMPLES):
-            if columns[i % 2].button(example, key=f"example_{i}", use_container_width=True):
+            if columns[i % 2].button(
+                example, key=f"example_{i}", use_container_width=True, disabled=not human
+            ):
                 pending = example
     for message in messages:
         _show(message)
 
-    typed = st.chat_input("Ask about a rule or a card…")
+    typed = st.chat_input("Ask about a rule or a card…", disabled=not human)
     question = typed if typed is not None else pending
     if question is None:
         return

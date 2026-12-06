@@ -18,6 +18,7 @@ from yugioh_rag.demo import (  # noqa: E402
     DEMO_SYSTEM_PROMPT,
     NO_KEY,
     OFF_TOPIC_REPLY,
+    SESSION_QUESTION_CAP,
     UsageLimiter,
 )
 from yugioh_rag.ingestion.models import Chunk, Source  # noqa: E402
@@ -99,11 +100,36 @@ def fresh_cache() -> Iterator[None]:
     st.cache_resource.clear()
 
 
-def start(monkeypatch: pytest.MonkeyPatch, services: web.Services) -> AppTest:
+class FakeClock:
+    """Moves `step` seconds on every reading, so the cooldown never fires unless step is small."""
+
+    def __init__(self, step: float = 60.0) -> None:
+        self.now = 1000.0
+        self.step = step
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    fake = FakeClock()
+    monkeypatch.setattr(web, "CLOCK", fake)
+    return fake
+
+
+def start(
+    monkeypatch: pytest.MonkeyPatch, services: web.Services, *, human: bool = True
+) -> AppTest:
+    """Open the page and, unless human=False, click "Start asking"."""
     monkeypatch.setattr(web, "SERVICES_FACTORY", lambda: services)
     app = AppTest.from_function(run_app, default_timeout=10)
     app.run()
     assert not app.exception, app.exception
+    if human:
+        app.button(key="start").click().run()
+        assert not app.exception, app.exception
     return app
 
 
@@ -404,3 +430,69 @@ def test_stream_with_empty_text_shows_unavailable_and_refunds(
     app = ask(start(monkeypatch, services), "Can I attack?")
     assert "language model is unavailable" in texts(app)
     assert services.limiter.remaining_today() == 100
+
+
+# --- bot friction ---
+
+
+def test_before_start_input_and_examples_are_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = start(monkeypatch, make_services(), human=False)
+    assert app.chat_input[0].disabled
+    examples = [b for b in app.button if b.key and b.key.startswith("example_")]
+    assert examples and all(b.disabled for b in examples)
+    assert app.button(key="start").label == "Start asking"
+    assert "keeps scripts from using up" in texts(app)
+
+
+def test_start_asking_enables_input_and_hides_the_button(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = start(monkeypatch, make_services())
+    assert app.session_state["human"] is True
+    assert not app.chat_input[0].disabled
+    assert not [b for b in app.button if b.key == "start"]
+    assert not any(b.disabled for b in app.button if b.key and b.key.startswith("example_"))
+
+
+def test_cooldown_blocks_a_quick_second_question_without_search_or_count(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock
+) -> None:
+    clock.step = 1.0  # one second between readings
+    provider = FakeProvider()
+    services = make_services(provider=provider)
+    app = start(monkeypatch, services)
+    ask(app, "First question?")
+    ask(app, "Second question?")
+    assert "Please wait a few seconds between questions." in texts(app)
+    assert provider.calls == 1
+    assert isinstance(services.searcher, FakeSearcher)
+    assert services.searcher.queries == ["First question?"]
+    assert services.limiter.remaining_today() == 99
+
+
+def test_session_cap_stops_questions_without_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FakeProvider()
+    services = make_services(provider=provider)
+    app = start(monkeypatch, services)
+    app.session_state["asked"] = SESSION_QUESTION_CAP
+    ask(app, "One more?")
+    assert f"This session has reached {SESSION_QUESTION_CAP} questions." in texts(app)
+    assert provider.calls == 0
+    assert services.limiter.remaining_today() == 100
+
+
+def test_invalid_question_skips_the_session_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = start(monkeypatch, make_services())
+    ask(app, "x" * 301)
+    assert app.session_state["asked"] == 0
+    assert app.session_state["last_asked"] is None
+
+
+def test_new_conversation_keeps_human_cap_and_cooldown(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = ask(start(monkeypatch, make_services()), "Can I attack?")
+    last = app.session_state["last_asked"]
+    app.button(key="new_conversation").click().run()
+    assert app.session_state["human"] is True
+    assert app.session_state["asked"] == 1
+    assert app.session_state["last_asked"] == last
+    assert not app.chat_input[0].disabled

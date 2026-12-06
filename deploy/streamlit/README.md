@@ -14,30 +14,82 @@ Files here:
 
 ## 1. Package the index (from the repo root, after `yugioh-rag index`)
 
+Stop every `yugioh-rag web` / `chat` process first: a server holding the index open leaves
+`chroma.sqlite3-wal` / `-shm` files that must not be packed. Build the archive **outside the
+repo** (`*.tar.gz` is not gitignored, and the archive holds rulebook text). In Git Bash, `/tmp` is
+`%LOCALAPPDATA%\Temp`.
+
 ```bash
-tar czf index.tar.gz -C data index        # top-level folder must be index/
-sha256sum index.tar.gz                    # -> YUGIOH_RAG_INDEX_SHA256
+rm -rf /tmp/yugioh-rag-release && mkdir -p /tmp/yugioh-rag-release
+tar czf /tmp/yugioh-rag-release/index.tar.gz -C data index                     # top-level folder must be index/
+tar tzf /tmp/yugioh-rag-release/index.tar.gz | grep -v '^index/' | wc -l          # must be 0
+tar tzf /tmp/yugioh-rag-release/index.tar.gz | grep -c '^index/chroma.sqlite3$'  # must be 1
+tar tzf /tmp/yugioh-rag-release/index.tar.gz | grep -cE '\-(wal|shm)$'          # must be 0
+ls -l /tmp/yugioh-rag-release/index.tar.gz                                     # about 92 MB
+sha256sum /tmp/yugioh-rag-release/index.tar.gz                                 # -> YUGIOH_RAG_INDEX_SHA256
 ```
 
 ## 2. Upload it to a private repo
 
+`--add-readme` matters: a release needs a commit to tag, so the repo can't be empty. Use the
+upload date in the tag (`index-<YYYY-MM-DD>`; add `-2` for a second upload that day). Never
+replace an existing asset; `--clobber` is only for retrying an upload that failed partway.
+
 ```bash
-gh repo create yugioh-rag-data --private --description "Private demo index (not for redistribution)"
-gh release create index-2026-12-04 index.tar.gz --repo OWNER/yugioh-rag-data --title "Search index" --notes "Built from main at <commit>."
-gh api repos/OWNER/yugioh-rag-data/releases/tags/index-2026-12-04 --jq '.assets[0].url'
+gh repo view OWNER/yugioh-rag-data      # must fail the first time: never reuse an existing repo
+gh repo create yugioh-rag-data --private --add-readme --description "Private demo index (not for redistribution)"
+gh repo view OWNER/yugioh-rag-data --json visibility --jq .visibility            # PRIVATE
+gh release create index-<YYYY-MM-DD> /tmp/yugioh-rag-release/index.tar.gz --repo OWNER/yugioh-rag-data \
+  --title "Search index" --notes "Built from yugioh-rag main at <short sha>, <N> chunks. Not for redistribution."
+gh api repos/OWNER/yugioh-rag-data/releases/tags/index-<YYYY-MM-DD> --jq '.assets[0] | .url, .size, .state'
 # -> https://api.github.com/repos/OWNER/yugioh-rag-data/releases/assets/<id>  (YUGIOH_RAG_INDEX_URL)
+#    the same byte size as `ls -l`, and "uploaded"
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Accept: application/octet-stream' -L '<asset url>'
+# must print 404: without a token the asset is not readable. Anything else: make the repo private.
 ```
 
-Use the API `url`, not `browser_download_url`: only the API URL works with a token for a private
-repo.
+Use the API `url`, which starts with `https://api.github.com/`, not `browser_download_url`:
+only the API URL works with a token for a private repo.
 
 ## 3. Create a read-only token
 
 GitHub, Settings, Developer settings, Personal access tokens, **Fine-grained tokens**:
 - Repository access: **Only select repositories**, then `yugioh-rag-data`.
 - Permissions: **Contents: Read-only**. Nothing else.
-- Set an expiration date and note it. When the token expires the demo can't download the index,
-  which matters after a restart.
+- Expiration: **90 days**. Note the date and set yourself a reminder. When the token expires the
+  demo can't download the index, which matters after a restart (HTTP 401 in the logs).
+
+To rotate it: create a new token the same way, put it in the app's secrets
+(`YUGIOH_RAG_INDEX_TOKEN`) and in your local `.env`, then **Reboot app**. Delete the old token.
+
+## Check the download locally
+
+Before deploying, run the real download, checksum and unpack path on your machine. Put
+`YUGIOH_RAG_INDEX_URL`, `YUGIOH_RAG_INDEX_SHA256` and `YUGIOH_RAG_INDEX_TOKEN` in `.env` (your
+normal local demo is unaffected: it finds `data/index` and never downloads). Then, in Git Bash,
+point the data dir at an empty temp folder:
+
+```bash
+rm -rf /tmp/yugioh-rag-remote
+YUGIOH_RAG_DATA_DIR=/tmp/yugioh-rag-remote uv run yugioh-rag web --port 8518
+```
+
+Open http://localhost:8518 and ask a question. It must answer with citation chips. Afterwards
+`/tmp/yugioh-rag-remote/` holds `index/chroma.sqlite3` and `models/`, with no
+`.index-download-*` folder left. A restart must not download again (the index file's creation
+time stays the same). The `downloading the search index` INFO lines are not printed by the
+Streamlit process, so judge by the folder, not the log.
+
+To check the failure path, run once with a wrong checksum into another empty folder (real
+environment variables win over `.env`):
+
+```bash
+YUGIOH_RAG_DATA_DIR=/tmp/yugioh-rag-badsha YUGIOH_RAG_INDEX_SHA256=0000000000000000000000000000000000000000000000000000000000000000 \
+  uv run yugioh-rag web --port 8518
+```
+
+The page must say "The demo couldn't load its search index", the log must say the SHA-256 does
+not match, and `/tmp/yugioh-rag-badsha/` must have no `index/`. Delete both temp folders when done.
 
 ## 4. Cap the LLM spend
 

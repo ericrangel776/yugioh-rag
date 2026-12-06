@@ -205,7 +205,8 @@ and exits 1.
      question. Check the theme: the gold title, the badge colors, and readable contrast.
 5. **CI and the requirements export.** Commit the exported `deploy/streamlit/requirements.txt` and
    add the sync step to CI. Verify that the PR's CI passes.
-6. **Prepare the private index** (with your OK, using `gh` on your account):
+6. **Prepare the private index** (with your OK, using `gh` on your account). **Done
+   2026-12-06**; spec, checks and result in `docs/specs/private-index.md`:
    - Create a private repo `yugioh-rag-data`.
    - Upload `index.tar.gz` (about 92 MB) to a release, and print its SHA-256 and asset API URL.
    - You create a fine-grained token with read-only Contents access to that repo only.

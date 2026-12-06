@@ -18,7 +18,9 @@ From the interview (2026-12-04):
   the CLI shows: titles, pages, links and the model's answer. Chunk text is never displayed.
 - **Your DeepSeek key, capped**: a per-visitor hourly limit, a global daily limit, and question
   length capped. Past a limit, the app shows the retrieved sources without calling the LLM. You
-  also set a spend limit in the DeepSeek account.
+  also set a spend limit in the DeepSeek account. (2026-12-06: DeepSeek is prepaid with no
+  documented spend-limit setting, so the limit is a small balance on a demo-only key; see
+  `deploy/streamlit/README.md` §4.)
 - **The repo goes public** once this is merged, with history kept as is (author email visible).
   The visibility change needs your final OK at that point.
 - **Streamlit is an optional extra** (`demo`). The core install is unchanged, and only `web.py`
@@ -217,7 +219,8 @@ and exits 1.
      under Advanced settings, and a custom subdomain.
    - Secrets: `LLM_API_KEY`, `YUGIOH_RAG_INDEX_URL`, `YUGIOH_RAG_INDEX_TOKEN`,
      `YUGIOH_RAG_INDEX_SHA256`.
-   - Set a spend limit in the DeepSeek account.
+   - Cap the DeepSeek spend: a demo-only key and a small prepaid balance, no auto-recharge
+     (`deploy/streamlit/README.md` §4).
 9. **Verify live** (me, in Chrome): the cold start completes, the README questions answer with
    sources, the limit message appears after lowering `YUGIOH_RAG_DEMO_HOURLY_LIMIT` to 2
    temporarily, and the memory stays under the Cloud limit (check the app logs and "Manage app").

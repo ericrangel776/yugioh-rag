@@ -250,3 +250,10 @@ class StreamingProvider(LLMProvider, Protocol):
 
 ## Result
 (fill in: contrast ratios, `<details>` outcome, gate runs per attempt, screenshot path)
+
+- **Contrast (step 3)**: all new pairs meet AA. Chip text `#0E1117` on RULEBOOK 7.81, RULING
+  7.26, CARD 7.06, other/bad 8.37; verdict YES 7.26, **NO 4.83 (lowest)**; "Searched as" note
+  `#B9B4AC` on the background 9.17.
+- **Rendering note (step 3)**: `answer_html` returns one line wrapped in `<div>`, so `st.markdown`
+  treats it as a raw HTML block and runs no Markdown parsing inside it (an escaped `[x](url)` can't
+  become a link). A test pins that the output has no newline.

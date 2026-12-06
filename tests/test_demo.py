@@ -2,15 +2,20 @@ import threading
 
 import pytest
 
+from yugioh_rag.answer import NO_CONTEXT_ANSWER
 from yugioh_rag.demo import (
     DAY_SECONDS,
     MAX_QUESTION_CHARS,
+    OFF_TOPIC_REPLY,
     UsageLimiter,
+    answer_html,
     client_key,
     limit_message,
+    plain_html,
     source_line,
     sources_html,
     validate_question,
+    verdict_badge,
 )
 from yugioh_rag.ingestion.models import Chunk, Source
 from yugioh_rag.retrieval.search import Hit
@@ -268,3 +273,111 @@ def test_sources_html_empty() -> None:
 def test_limit_messages_name_the_limit() -> None:
     assert "10 questions per hour" in limit_message("client", 10)
     assert "midnight UTC" in limit_message("daily", 10)
+
+
+# --- answer rendering ---
+
+TWO = [hit("rulebook", "Battle Phase"), hit("card_rulings", 'Say "Hi" & <b>')]
+CHIP_1 = '<span class="yr-chip yr-rulebook" title="RULEBOOK · Battle Phase">1</span>'
+CHIP_2 = (
+    '<span class="yr-chip yr-ruling" title="RULING · Say &quot;Hi&quot; &amp; &lt;b&gt;">2</span>'
+)
+BAD_CHIP = '<span class="yr-chip yr-bad" title="No such source">?</span>'
+
+
+def test_answer_html_turns_citations_into_colored_chips() -> None:
+    rendered = answer_html("Yes [1].", TWO)
+    assert rendered == f'<div class="yr-answer"><p>Yes {CHIP_1}.</p></div>'
+
+
+def test_answer_html_bare_citation_is_a_chip() -> None:
+    assert answer_html("[1]", TWO) == f'<div class="yr-answer"><p>{CHIP_1}</p></div>'
+
+
+def test_answer_html_chip_title_is_escaped_with_quotes() -> None:
+    assert CHIP_2 in answer_html("[2]", TWO)
+
+
+@pytest.mark.parametrize("text", ["See [3].", "See [0].", "See [99]."])
+def test_answer_html_invalid_citation_is_a_muted_question_mark(text: str) -> None:
+    assert answer_html(text, TWO) == f'<div class="yr-answer"><p>See {BAD_CHIP}.</p></div>'
+
+
+def test_answer_html_only_invalid_citations() -> None:
+    assert answer_html("[7][8]", TWO).count(BAD_CHIP) == 2
+
+
+def test_answer_html_groups_and_adjacent_citations_give_one_chip_each() -> None:
+    rendered = answer_html("A [1, 2]. B [1][3]. C [2; 1].", TWO)
+    assert rendered.count('class="yr-chip') == 6
+    assert rendered.count(BAD_CHIP) == 1
+
+
+def test_answer_html_citation_inside_bold() -> None:
+    assert f"<strong>see {CHIP_1}</strong>" in answer_html("**see [1]**", TWO)
+
+
+def test_answer_html_italic_and_bold() -> None:
+    rendered = answer_html("**Yes**, *usually*. 2 * 3 * 4 stays.", [])
+    assert "<strong>Yes</strong>, <em>usually</em>. 2 * 3 * 4 stays." in rendered
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<script>alert(1)</script>",
+        "[click](javascript:alert(1))",
+        "![x](https://evil.example/x.png)",
+        '<img src=x onerror="alert(1)">',
+        '<a href="https://evil.example">ruling</a>',
+        "line one\n\n<script>x</script>\n- <img src=x>",
+    ],
+)
+def test_answer_html_shows_markup_and_links_as_text(text: str) -> None:
+    rendered = answer_html(text, TWO)
+    assert "<script" not in rendered
+    assert "<a " not in rendered
+    assert "<img" not in rendered
+    assert "\n" not in rendered  # one HTML block: st.markdown parses no Markdown inside it
+
+
+def test_answer_html_does_not_unescape_entities() -> None:
+    assert "&amp;lt; and &amp;amp;" in answer_html("&lt; and &amp;", [])
+
+
+def test_answer_html_paragraphs_and_bullets() -> None:
+    text = "No [1].\nSecond line.\n\nExceptions:\n- **A** [2]\n- B\n\nEnd."
+    assert answer_html(text, TWO) == (
+        '<div class="yr-answer">'
+        f"<p>No {CHIP_1}.<br>Second line.</p>"
+        "<p>Exceptions:</p>"
+        f"<ul><li><strong>A</strong> {CHIP_2}</li><li>B</li></ul>"
+        "<p>End.</p></div>"
+    )
+
+
+@pytest.mark.parametrize("text", ["", "  \n\n "])
+def test_answer_html_empty(text: str) -> None:
+    assert answer_html(text, TWO) == ""
+
+
+def test_plain_html_escapes_without_formatting_or_chips() -> None:
+    rendered = plain_html("**<b>x</b>** [1]\nnext")
+    assert rendered == '<div class="yr-answer"><p>**&lt;b&gt;x&lt;/b&gt;** [1]<br>next</p></div>'
+    assert plain_html("  ") == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Yes, it can [1].", '<span class="yr-verdict yr-yes">YES</span>'),
+        ("**No.** It cannot [1].", '<span class="yr-verdict yr-no">NO</span>'),
+        ("You cannot attack [1].", '<span class="yr-verdict yr-no">NO</span>'),
+        ("It depends on the card [1].", ""),
+        (NO_CONTEXT_ANSWER, ""),
+        (OFF_TOPIC_REPLY, ""),
+        (f"{OFF_TOPIC_REPLY} No.", ""),
+    ],
+)
+def test_verdict_badge(text: str, expected: str) -> None:
+    assert verdict_badge(text) == expected

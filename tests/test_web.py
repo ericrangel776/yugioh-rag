@@ -25,6 +25,8 @@ def hit(source: Source, title: str) -> Hit:
 
 
 HITS = [hit("rulebook", "Battle Phase"), hit("card_rulings", "Rapid Warrior")]
+CHIP_1 = '<span class="yr-chip yr-rulebook" title="RULEBOOK · Battle Phase">1</span>'
+ANSWER_HTML = f"No, you cannot attack {CHIP_1}."
 
 
 class FakeSearcher:
@@ -116,7 +118,8 @@ def test_question_gets_answer_with_badged_cited_sources(monkeypatch: pytest.Monk
     services = make_services()
     app = ask(start(monkeypatch, services), "Can I attack on my first turn?")
     rendered = texts(app)
-    assert "No, you cannot attack [1]." in rendered
+    assert ANSWER_HTML in rendered
+    assert '<span class="yr-verdict yr-no">NO</span>' in rendered
     assert "RULEBOOK" in rendered and "RULING" in rendered
     assert re.search(r"\[1\].*yr-cited", rendered)
     assert "chunk text never shown" not in rendered
@@ -130,7 +133,7 @@ def test_example_button_asks_that_question(monkeypatch: pytest.MonkeyPatch) -> N
     app.button(key="example_0").click().run()
     assert not app.exception
     assert web.EXAMPLES[0] in texts(app)
-    assert "No, you cannot attack [1]." in texts(app)
+    assert ANSWER_HTML in texts(app)
     assert not [b for b in app.button if b.key and b.key.startswith("example_")]
 
 
@@ -188,6 +191,17 @@ def test_follow_up_uses_history_and_shows_rewrite(monkeypatch: pytest.MonkeyPatc
     ask(app, "Can it attack directly?")
     assert provider.calls == 3  # answer, rewrite, answer
     assert "Searched as: Can Rapid Warrior attack directly?" in texts(app)
+
+
+def test_answer_html_is_escaped_and_never_makes_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = "Yes <script>alert(1)</script> [x](javascript:alert(1)) ![i](https://e.test/i.png) [1]"
+    app = ask(start(monkeypatch, make_services(provider=FakeProvider(reply))), "<b>hi</b>")
+    rendered = texts(app)
+    assert "<script>" not in rendered and "<b>hi</b>" not in rendered
+    assert "&lt;script&gt;" in rendered and "&lt;b&gt;hi&lt;/b&gt;" in rendered
+    assert "<a " not in rendered
+    assert "<img" not in rendered
+    assert '<span class="yr-verdict yr-yes">YES</span>' in rendered
 
 
 def test_chat_messages_use_themed_icons_not_default_avatars(

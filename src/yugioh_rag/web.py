@@ -5,6 +5,7 @@ is `deploy/streamlit/streamlit_app.py`, which calls `main()`. The theme lives in
 `.streamlit/config.toml`; the small CSS below only styles this module's own classes.
 """
 
+import html
 import logging
 import uuid
 from collections.abc import Callable
@@ -20,10 +21,13 @@ from yugioh_rag.demo import (
     LLM_UNAVAILABLE,
     NO_KEY,
     UsageLimiter,
+    answer_html,
     client_key,
     limit_message,
+    plain_html,
     sources_html,
     validate_question,
+    verdict_badge,
 )
 from yugioh_rag.llm import LLMConfigError, LLMError, LLMProvider, make_provider
 from yugioh_rag.remote_index import IndexDownloadError, ensure_index
@@ -63,6 +67,15 @@ CSS = """
 .yr-cited { color: #C9A227; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.06em;
   border: 1px solid #C9A227; border-radius: 4px; padding: 0 4px; margin-left: 4px; }
 .yr-note { color: #B9B4AC; font-size: 0.85rem; }
+.yr-chip { display: inline-block; min-width: 1.3em; padding: 0 0.35em; margin: 0 1px;
+  border-radius: 999px; font-size: 0.72em; font-weight: 700; line-height: 1.45;
+  text-align: center; color: #0E1117; vertical-align: 0.15em; cursor: help; }
+.yr-bad { background: #A7ADB6; }
+.yr-yes { background: #2DB3A0; }
+.yr-no { background: #E5484D; }
+.yr-verdict { display: inline-block; padding: 0 10px; margin-bottom: 0.35rem;
+  border-radius: 999px; font-size: 0.75rem; font-weight: 800; letter-spacing: 0.08em;
+  color: #0E1117; }
 </style>
 """
 
@@ -171,21 +184,21 @@ def _client(trusted_proxies: int) -> str:
     )
 
 
+def _message(role: str, content: str, body: str, sources: str = "", n: int = 0) -> dict[str, str]:
+    """A chat message: raw text, its rendered (escaped) HTML, sources HTML and source count."""
+    return {"role": role, "content": content, "html": body, "sources": sources, "n": str(n)}
+
+
 def _sources_reply(services: Services, question: str, note: str) -> dict[str, str]:
     hits = services.searcher.search(question)
-    return {
-        "role": "assistant",
-        "content": note,
-        "sources": sources_html(hits),
-        "n": str(len(hits)),
-    }
+    return _message("assistant", note, plain_html(note), sources_html(hits), len(hits))
 
 
 def respond(services: Services, question: str) -> dict[str, str]:
     """The assistant message for one question: text, sources HTML and a source count."""
     problem = validate_question(question)
     if problem:
-        return {"role": "assistant", "content": problem, "sources": "", "n": "0"}
+        return _message("assistant", problem, plain_html(problem))
     question = question.strip()
     if services.answerer is None or services.provider is None:
         return _sources_reply(services, question, NO_KEY)
@@ -207,19 +220,22 @@ def respond(services: Services, question: str) -> dict[str, str]:
     if answer.completion is None:  # no hits: the LLM answer call was skipped
         services.limiter.refund(client)
     content = answer.text
+    body = verdict_badge(content) + answer_html(content, answer.sources)
     if turn.rewrite.changed:
-        content = f"{content}\n\n*Searched as: {turn.rewrite.question}*"
-    return {
-        "role": "assistant",
-        "content": content,
-        "sources": sources_html(answer.sources, answer.cited),
-        "n": str(len(answer.sources)),
-    }
+        content = f"{content}\n\nSearched as: {turn.rewrite.question}"
+        body += f'<p class="yr-note"><em>Searched as: {html.escape(turn.rewrite.question)}</em></p>'
+    return _message(
+        "assistant",
+        content,
+        f'<div class="yr-reply">{body}</div>',
+        sources_html(answer.sources, answer.cited),
+        len(answer.sources),
+    )
 
 
 def _show(message: dict[str, str]) -> None:
     with st.chat_message(message["role"], avatar=AVATARS.get(message["role"])):
-        st.markdown(message["content"])
+        st.markdown(message["html"], unsafe_allow_html=True)
         if message.get("sources"):
             with st.expander(f"Sources ({message['n']})"):
                 st.markdown(message["sources"], unsafe_allow_html=True)
@@ -286,7 +302,7 @@ def main() -> None:
     question = typed if typed is not None else pending
     if question is None:
         return
-    user_message = {"role": "user", "content": question, "sources": "", "n": "0"}
+    user_message = _message("user", question, plain_html(question))
     messages.append(user_message)
     _show(user_message)
     with st.spinner("Searching the rules…"):

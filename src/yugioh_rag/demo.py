@@ -5,6 +5,7 @@ without a browser or a Streamlit runtime.
 """
 
 import html
+import ipaddress
 import threading
 import time
 from collections import deque
@@ -92,16 +93,38 @@ class UsageLimiter:
             return max(self._daily - self._used_today, 0)
 
 
-def client_key(headers: Mapping[str, str], ip: str | None, session_id: str) -> str:
-    """Who to count a question against: first X-Forwarded-For entry, else the connection IP,
-    else the browser session. Spoofable; the daily cap is the real cost guard."""
-    for name, value in headers.items():
-        if name.lower() == "x-forwarded-for":
-            first = value.split(",")[0].strip()
-            if first:
-                return f"ip:{first}"
-    if ip and ip.strip():
-        return f"ip:{ip.strip()}"
+def _valid_ip(value: str | None) -> str | None:
+    """The normalized address, or None when `value` is not an IP address."""
+    if not value:
+        return None
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return None
+
+
+def client_key(
+    headers: Mapping[str, str], ip: str | None, session_id: str, *, trusted_proxies: int = 1
+) -> str:
+    """Who to count a question against.
+
+    With `trusted_proxies` proxies in front of the app, the entry at position
+    `-trusted_proxies` of X-Forwarded-For is the address the outermost trusted proxy saw; the
+    entries before it are whatever the client sent, so they are never trusted. Falls back to the
+    connection IP, then the browser session. `trusted_proxies=0` ignores the header.
+    """
+    if trusted_proxies >= 1:
+        for name, value in headers.items():
+            if name.lower() == "x-forwarded-for":
+                entries = [entry.strip() for entry in value.split(",") if entry.strip()]
+                if len(entries) >= trusted_proxies:
+                    forwarded = _valid_ip(entries[-trusted_proxies])
+                    if forwarded:
+                        return f"ip:{forwarded}"
+                break
+    connection = _valid_ip(ip)
+    if connection:
+        return f"ip:{connection}"
     return f"session:{session_id}"
 
 

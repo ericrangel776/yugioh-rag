@@ -14,6 +14,7 @@ ENV_VARS = (
     "YUGIOH_RAG_MAX_DISTANCE",
     "YUGIOH_RAG_DEMO_HOURLY_LIMIT",
     "YUGIOH_RAG_DEMO_DAILY_LIMIT",
+    "YUGIOH_RAG_TRUSTED_PROXIES",
     "YUGIOH_RAG_INDEX_URL",
     "YUGIOH_RAG_INDEX_TOKEN",
     "YUGIOH_RAG_INDEX_SHA256",
@@ -242,6 +243,7 @@ def test_demo_defaults() -> None:
     settings = load_settings()
     assert settings.demo_hourly_limit == 10
     assert settings.demo_daily_limit == 200
+    assert settings.trusted_proxies == 1
     assert settings.index_url == ""
     assert settings.index_token == ""
     assert settings.index_sha256 == ""
@@ -269,6 +271,21 @@ def test_invalid_demo_limit_raises_naming_variable(
 ) -> None:
     monkeypatch.setenv(name, raw)
     with pytest.raises(ValueError, match=name):
+        load_settings()
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("0", 0), (" 2 ", 2), ("", 1)])
+def test_trusted_proxies_from_env(monkeypatch: pytest.MonkeyPatch, raw: str, expected: int) -> None:
+    monkeypatch.setenv("YUGIOH_RAG_TRUSTED_PROXIES", raw)
+    assert load_settings().trusted_proxies == expected
+
+
+@pytest.mark.parametrize("raw", ["-1", "1.5", "many"])
+def test_invalid_trusted_proxies_raises_naming_variable(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("YUGIOH_RAG_TRUSTED_PROXIES", raw)
+    with pytest.raises(ValueError, match="YUGIOH_RAG_TRUSTED_PROXIES"):
         load_settings()
 
 

@@ -17,6 +17,7 @@ DEFAULT_LLM_PROVIDER = "deepseek"
 DEFAULT_MAX_DISTANCE: float | None = 0.30  # cosine distance cutoff for search hits
 DEFAULT_DEMO_HOURLY_LIMIT = 10  # web demo: LLM-backed questions per visitor per hour
 DEFAULT_DEMO_DAILY_LIMIT = 200  # web demo: LLM-backed questions per UTC day, all visitors
+DEFAULT_TRUSTED_PROXIES = 1  # web demo: proxies in front of the app (0 = ignore X-Forwarded-For)
 ENV_FILE = Path(".env")  # module-level so tests can monkeypatch it
 
 
@@ -32,6 +33,7 @@ class Settings:
     max_distance: float | None = DEFAULT_MAX_DISTANCE  # None = cutoff disabled
     demo_hourly_limit: int = DEFAULT_DEMO_HOURLY_LIMIT
     demo_daily_limit: int = DEFAULT_DEMO_DAILY_LIMIT
+    trusted_proxies: int = DEFAULT_TRUSTED_PROXIES
     index_url: str = ""  # web demo: where to download the prebuilt index ("" = never)
     index_token: str = field(default="", repr=False)  # bearer token for index_url
     index_sha256: str = ""  # expected SHA-256 of the index archive (lowercase hex)
@@ -93,6 +95,18 @@ def _read_positive_int(name: str, raw: str, default: int) -> int:
     return value
 
 
+def _read_non_negative_int(name: str, raw: str, default: int) -> int:
+    if not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a whole number >= 0, got {raw!r}") from exc
+    if value < 0:
+        raise ValueError(f"{name} must be a whole number >= 0, got {raw!r}")
+    return value
+
+
 def parse_max_distance(name: str, raw: str) -> float | None:
     """Parse a distance cutoff: blank -> default, 'off' (any case) -> None, else a number > 0."""
     value = raw.strip()
@@ -146,6 +160,11 @@ def load_settings(
             "YUGIOH_RAG_DEMO_DAILY_LIMIT",
             get("YUGIOH_RAG_DEMO_DAILY_LIMIT"),
             DEFAULT_DEMO_DAILY_LIMIT,
+        ),
+        trusted_proxies=_read_non_negative_int(
+            "YUGIOH_RAG_TRUSTED_PROXIES",
+            get("YUGIOH_RAG_TRUSTED_PROXIES"),
+            DEFAULT_TRUSTED_PROXIES,
         ),
         index_url=get("YUGIOH_RAG_INDEX_URL"),
         index_token=get("YUGIOH_RAG_INDEX_TOKEN"),

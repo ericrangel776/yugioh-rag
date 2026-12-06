@@ -123,8 +123,14 @@ def test_limiter_never_exceeds_daily_cap_under_concurrency() -> None:
 # --- client_key ---
 
 
-def test_client_key_prefers_first_forwarded_for_entry() -> None:
-    headers = {"X-Forwarded-For": " 203.0.113.7 , 10.0.0.1"}
+def test_client_key_ignores_spoofed_first_entry() -> None:
+    # The client sent "1.2.3.4"; the one trusted proxy appended the real address.
+    headers = {"X-Forwarded-For": "1.2.3.4, 203.0.113.7"}
+    assert client_key(headers, "10.0.0.1", "s1") == "ip:203.0.113.7"
+
+
+def test_client_key_single_entry_with_one_proxy() -> None:
+    headers = {"X-Forwarded-For": " 203.0.113.7 "}
     assert client_key(headers, "10.0.0.1", "s1") == "ip:203.0.113.7"
 
 
@@ -132,8 +138,45 @@ def test_client_key_header_name_is_case_insensitive() -> None:
     assert client_key({"x-forwarded-for": "198.51.100.2"}, None, "s1") == "ip:198.51.100.2"
 
 
+def test_client_key_two_proxies_takes_second_from_the_end() -> None:
+    headers = {"X-Forwarded-For": "1.2.3.4, 203.0.113.7, 10.0.0.9"}
+    assert client_key(headers, "10.0.0.1", "s1", trusted_proxies=2) == "ip:203.0.113.7"
+
+
+def test_client_key_zero_proxies_ignores_the_header() -> None:
+    headers = {"X-Forwarded-For": "203.0.113.7"}
+    assert client_key(headers, "192.0.2.5", "s1", trusted_proxies=0) == "ip:192.0.2.5"
+    assert client_key(headers, None, "s1", trusted_proxies=0) == "session:s1"
+
+
+def test_client_key_too_few_entries_falls_back_to_connection_ip() -> None:
+    headers = {"X-Forwarded-For": "203.0.113.7"}
+    assert client_key(headers, "192.0.2.5", "s1", trusted_proxies=2) == "ip:192.0.2.5"
+
+
+@pytest.mark.parametrize("entry", ["not-an-ip", "203.0.113.999", "unknown", "<script>"])
+def test_client_key_invalid_entry_falls_back(entry: str) -> None:
+    headers = {"X-Forwarded-For": f"1.2.3.4, {entry}"}
+    assert client_key(headers, "192.0.2.5", "s1") == "ip:192.0.2.5"
+    assert client_key(headers, None, "s1") == "session:s1"
+
+
+def test_client_key_drops_empty_entries() -> None:
+    headers = {"X-Forwarded-For": "1.2.3.4, 203.0.113.7, , "}
+    assert client_key(headers, None, "s1") == "ip:203.0.113.7"
+
+
+def test_client_key_normalizes_ipv6() -> None:
+    headers = {"X-Forwarded-For": "2001:DB8:0:0:0:0:0:1"}
+    assert client_key(headers, None, "s1") == "ip:2001:db8::1"
+
+
 def test_client_key_falls_back_to_connection_ip() -> None:
     assert client_key({"X-Forwarded-For": "  "}, "192.0.2.5", "s1") == "ip:192.0.2.5"
+
+
+def test_client_key_invalid_connection_ip_falls_back_to_session() -> None:
+    assert client_key({}, "garbage", "abc") == "session:abc"
 
 
 def test_client_key_falls_back_to_session() -> None:

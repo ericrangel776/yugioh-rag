@@ -76,6 +76,7 @@ class Services:
     answerer: Answerer | None
     limiter: UsageLimiter
     hourly_limit: int
+    trusted_proxies: int = 1
 
 
 def _secret_vars() -> dict[str, str]:
@@ -115,6 +116,7 @@ def build_services() -> Services:
         answerer=Answerer(retriever, provider) if provider else None,
         limiter=UsageLimiter(settings.demo_hourly_limit, settings.demo_daily_limit),
         hourly_limit=settings.demo_hourly_limit,
+        trusted_proxies=settings.trusted_proxies,
     )
 
 
@@ -157,12 +159,15 @@ def _reset() -> None:
     st.session_state["conversation"] = None
 
 
-def _client() -> str:
+def _client(trusted_proxies: int) -> str:
     headers = {k: v for k, v in st.context.headers.items()}
     ip = st.context.ip_address
     # A real server gives str | None; anything else (e.g. AppTest's stand-in) is ignored.
     return client_key(
-        headers, ip if isinstance(ip, str) else None, str(st.session_state["session_id"])
+        headers,
+        ip if isinstance(ip, str) else None,
+        str(st.session_state["session_id"]),
+        trusted_proxies=trusted_proxies,
     )
 
 
@@ -184,7 +189,7 @@ def respond(services: Services, question: str) -> dict[str, str]:
     question = question.strip()
     if services.answerer is None or services.provider is None:
         return _sources_reply(services, question, NO_KEY)
-    client = _client()
+    client = _client(services.trusted_proxies)
     decision = services.limiter.acquire(client)
     if decision != "ok":
         return _sources_reply(services, question, limit_message(decision, services.hourly_limit))

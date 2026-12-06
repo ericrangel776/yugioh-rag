@@ -190,6 +190,16 @@ def test_follow_up_uses_history_and_shows_rewrite(monkeypatch: pytest.MonkeyPatc
     assert "Searched as: Can Rapid Warrior attack directly?" in texts(app)
 
 
+def test_chat_messages_use_themed_icons_not_default_avatars(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = ask(start(monkeypatch, make_services()), "Can I attack?")
+    user, assistant = app.chat_message[0], app.chat_message[1]
+    assert (user.name, assistant.name) == ("user", "assistant")
+    assert "person" in user.avatar
+    assert "menu_book" in assistant.avatar
+
+
 def test_new_conversation_clears_messages(monkeypatch: pytest.MonkeyPatch) -> None:
     app = ask(start(monkeypatch, make_services()), "Can I attack?")
     app.button(key="new_conversation").click().run()

@@ -41,6 +41,8 @@ EXAMPLES = (
     "What happens if both players reach 0 LP at the same time?",
 )
 
+AVATARS = {"user": ":material/person:", "assistant": ":material/menu_book:"}
+
 CSS = """
 <style>
 .yr-title { font-family: "Cinzel", Georgia, serif; color: #C9A227; font-weight: 700;
@@ -211,7 +213,7 @@ def respond(services: Services, question: str) -> dict[str, str]:
 
 
 def _show(message: dict[str, str]) -> None:
-    with st.chat_message(message["role"]):
+    with st.chat_message(message["role"], avatar=AVATARS.get(message["role"])):
         st.markdown(message["content"])
         if message.get("sources"):
             with st.expander(f"Sources ({message['n']})"):

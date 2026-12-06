@@ -246,4 +246,19 @@ def test_cli_web_runs_streamlit_on_web_module(monkeypatch: pytest.MonkeyPatch) -
     command = calls[0]
     assert command[1:4] == ["-m", "streamlit", "run"]
     assert Path(command[4]) == SRC / "web.py"
-    assert command[5:] == ["--server.port", "8600", "--server.address", "localhost"]
+    assert command[5:9] == ["--server.port", "8600", "--server.address", "localhost"]
+
+
+def test_cli_web_runs_headless_so_it_never_waits_for_the_email_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], check: bool) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    assert cli.main(["web"]) == 0
+    command = calls[0]
+    assert command[command.index("--server.headless") + 1] == "true"

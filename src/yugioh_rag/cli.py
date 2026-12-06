@@ -814,6 +814,8 @@ def _cmd_web(args: argparse.Namespace) -> int:
         str(args.port),
         "--server.address",
         "localhost",  # local only: the app spends the configured LLM key
+        "--server.headless",
+        "true",  # skips the first-run email prompt, which hangs when there is no terminal
     ]
     return subprocess.run(command, check=False).returncode
 

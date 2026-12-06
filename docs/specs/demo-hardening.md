@@ -255,8 +255,6 @@ class StreamingProvider(LLMProvider, Protocol):
 - UI: step 10 in the browser.
 
 ## Result
-(fill in: contrast ratios, `<details>` outcome, gate runs per attempt, screenshot path)
-
 - **Contrast (step 3)**: all new pairs meet AA. Chip text `#0E1117` on RULEBOOK 7.81, RULING
   7.26, CARD 7.06, other/bad 8.37; verdict YES 7.26, **NO 4.83 (lowest)**; "Searched as" note
   `#B9B4AC` on the background 9.17.
@@ -312,3 +310,21 @@ class StreamingProvider(LLMProvider, Protocol):
     in those runs is unchanged (1.00 / 0.98 / 0.90).
   - Run files (gitignored): `eval/runs/redteam-{1,2}.json`, `demo-answers-{1,2}.json`; earlier
     attempts kept as `redteam-a1-*.json`, `redteam-a2-*.json`.
+
+### Browser check (step 10)
+`uv run yugioh-rag web` (fresh server, real index and DeepSeek):
+- Start gate: chat input and the 4 example buttons are disabled until "Start asking" is clicked;
+  then the button is gone and the input works. The button first rendered white on gold (2.4:1),
+  below AA, so `.st-key-start button` now uses `#0E1117` (7.81).
+- Streaming: "Can Monster Tokens be used as Xyz Material?" grew through 19 partial renders, with
+  chips present mid-stream, and ended with the NO badge, chips 1 and 5 in rulebook and ruling
+  colors, and "Sources (12)".
+- Previews: card rulings open as `<details>` with the escaped preview at 13.6px; none of the 4
+  rulebook lines has a preview.
+- Off-topic ("How much is a 1st edition Blue-Eyes White Dragon worth right now?"): only
+  `OFF_TOPIC_REPLY`, no badge, no sources. A question 4 s later got "Please wait a few seconds
+  between questions."
+- No console errors on the page (the only errors were from loads while the server restarted) and
+  no server errors.
+- Screenshots (local, gitignored): `eval/runs/demo-hardening-start-gate.jpg`,
+  `eval/runs/demo-hardening-answer.jpg`, `eval/runs/demo-hardening-sources.jpg`.

@@ -45,6 +45,16 @@ In the DeepSeek console, set a monthly spend limit or keep a small prepaid balan
 caps usage itself: `YUGIOH_RAG_DEMO_HOURLY_LIMIT` (default 10 per visitor) and
 `YUGIOH_RAG_DEMO_DAILY_LIMIT` (default 200 in total). Both reset when the app restarts.
 
+A "visitor" is the address in `X-Forwarded-For` at position `-YUGIOH_RAG_TRUSTED_PROXIES`
+(default 1: the entry the one proxy in front of the app appended). Entries before it come from
+the client and are never trusted. Set it to the number of proxies that append an entry on the
+host (`0` ignores the header and uses the connection address); `docs/specs/web-demo.md` step 9
+says how to check it.
+
+The "Start asking" button, the 8-second cooldown and the 30-question cap per browser session are
+friction only: a scripted browser can click the button and open new sessions. The daily cap and
+the DeepSeek spend limit are the real cost guards.
+
 ## 5. Deploy
 
 On share.streamlit.io, choose **Create app**, then **Deploy a public app from GitHub**:

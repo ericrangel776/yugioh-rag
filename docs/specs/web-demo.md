@@ -220,6 +220,11 @@ and exits 1.
 9. **Verify live** (me, in Chrome): the cold start completes, the README questions answer with
    sources, the limit message appears after lowering `YUGIOH_RAG_DEMO_HOURLY_LIMIT` to 2
    temporarily, and the memory stays under the Cloud limit (check the app logs and "Manage app").
+   **Header check** (added by `demo-hardening.md`): log the real `X-Forwarded-For` shape once,
+   by temporarily logging the number of entries and which one is the connection's own address
+   in `web._client` (never the full addresses). Confirm how many proxies append an entry, set
+   `YUGIOH_RAG_TRUSTED_PROXIES` to that number in the secrets if it isn't 1, then remove the log
+   line. Two browsers on different networks must then count separately against the hourly limit.
    Then the final README link and GIF go in a small follow-up PR, a `v0.1.0` tag and GitHub
    release, and repo topics.
 

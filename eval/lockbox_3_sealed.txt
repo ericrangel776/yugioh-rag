@@ -1,0 +1,25 @@
+beginner | if i go first on turn 1 am i allowed to attack my opponent right away? | No, the player going first cannot attack on turn 1.
+beginner | me and my friend just bought starter decks and we forgot, do you draw a card at the start of the very first turn of the game? | No, the player going first skips drawing on turn 1.
+beginner | is there a limit to how many cards i can hold in my hand at the end of my turn | Yes, you must discard down to 6 cards at the end of your turn.
+beginner | wait if i put a monster sideways face down on my turn can i flip it face up on that same turn | No, a monster placed that turn cannot manually change position until your next turn.
+beginner | my opponent has zero monsters on the table, does my monster hit their health directly? | Yes, your monster attacks the opponent directly and deals its full ATK as damage.
+beginner | what happens when my monster attacks my opponents upright monster and they both have 1800 attack? | Both monsters are destroyed and neither player takes battle damage.
+beginner | do you instantly lose the second your draw pile hits 0 cards or only when you actually try to draw and cant | You only lose when you have to draw a card and your deck is empty.
+ruling | my buddy used mst on my mirror force when i flipped it, does that stop mirror force from blowing up his board? | No, Mystical Space Typhoon only destroys Mirror Force and does not negate its effect.
+ruling | Wait can you actually Ash Macro Cosmos even if they arent going to summon Helios? | Yes, Ash Blossom & Joyous Spring can negate Macro Cosmos because it includes an effect that Special Summons from the Deck.
+ruling | Skill Drain is face-up on the field and I tribute my Dinowrestler Pankratops to pop a card, does Pankratops still resolve? | Yes, Dinowrestler Pankratops is no longer face-up on the field when it resolves, so Skill Drain does not negate it.
+ruling | opponent targeted my monster with imperm so i chained book of moon to flip it face down, is my monster still negated? | No, Infinite Impermanence fails to negate a monster that is flipped face-down before it resolves.
+ruling | does a Normal Summon count toward the 5 summons needed for Nibiru? | Yes, Nibiru, the Primal Being counts both Normal Summons and Special Summons.
+ruling | if i use S:P Little Knight's first effect to banish a card on summon can my other monsters still attack directly that turn? | No, S:P Little Knight's on-summon banish effect prevents all of your monsters from attacking directly for the rest of the turn.
+ruling | can Kashtira Fenrir add another copy of itself from the deck when it activates its search effect? | Yes, Kashtira Fenrir can add another Kashtira Fenrir because it does not exclude itself.
+ruling+rule | when i use Dupe Frog as Link material does its search effect still trigger in the grave? | No, Dupe Frog misses the timing because its effect is an optional "when" trigger and the Link Summon happened last.
+ruling+rule | can you activate Forbidden Droplet during the Damage Step before damage calculation? | Yes, Forbidden Droplet modifies ATK so it can be activated in the Damage Step before damage calculation.
+ruling+rule | so I discarded Grapha, Dragon Lord of Dark World to activate Twin Twisters, do I get to pop one of my opponent's cards? | No, discarding for Twin Twisters is a cost, not a card effect, so Grapha, Dragon Lord of Dark World does not trigger.
+ruling+rule | my opponent pitched Effect Veiler on my monster so i chained Called by the Grave targeting Veiler in their grave, does my monster keep its effect? | Yes, Chains resolve backwards, so Called by the Grave banishes and negates Effect Veiler before it resolves.
+ruling+rule | when i use Triple Tactics Talent to steal a monster do i pick which monster on activation or when the effect resolves? | You choose at resolution because Triple Tactics Talent does not say "target".
+other | whats the max number of cards you're allowed to put in your Extra Deck and Side Deck for a tournament? | Both the Extra Deck and the Side Deck can hold up to 15 cards each.
+other | when an Xyz Material gets detached and sent to the Graveyard does it count as being sent from the field to the GY? | No, Xyz Materials are not considered to be on the field, so detaching them does not trigger "sent from the field" effects.
+other | if I'm making a Link-4 monster can I use a Link-2 monster as 2 materials plus two other monsters? | Yes, a Link Monster can count as either 1 material or a number of materials equal to its Link Rating.
+other | say a Fusion Monster gets sent straight from the Extra Deck to the GY without being Fusion Summoned, can you Special Summon it back later? | No, Extra Deck monsters must be properly summoned first before they can be Special Summoned from the GY.
+other | do you get a Main Phase 2 if you skip your Battle Phase completely? | No, you can only enter Main Phase 2 after conducting a Battle Phase.
+other | quick question, are you allowed to use Tokens as material for a Synchro Summon? | Yes, Tokens can be used as Synchro Material as long as they meet the monster's requirements.

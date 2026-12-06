@@ -2,7 +2,7 @@
 
 import re
 import subprocess
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -12,7 +12,15 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from yugioh_rag import cli, web  # noqa: E402
 from yugioh_rag.answer import Answerer  # noqa: E402
-from yugioh_rag.demo import NO_KEY, UsageLimiter  # noqa: E402
+from yugioh_rag.config import Settings  # noqa: E402
+from yugioh_rag.demo import (  # noqa: E402
+    DEMO_MAX_TOKENS,
+    DEMO_SYSTEM_PROMPT,
+    NO_KEY,
+    OFF_TOPIC_REPLY,
+    SESSION_QUESTION_CAP,
+    UsageLimiter,
+)
 from yugioh_rag.ingestion.models import Chunk, Source  # noqa: E402
 from yugioh_rag.llm import Completion, LLMError, Message  # noqa: E402
 from yugioh_rag.retrieval.search import Hit  # noqa: E402
@@ -25,6 +33,8 @@ def hit(source: Source, title: str) -> Hit:
 
 
 HITS = [hit("rulebook", "Battle Phase"), hit("card_rulings", "Rapid Warrior")]
+CHIP_1 = '<span class="yr-chip yr-rulebook" title="RULEBOOK · Battle Phase">1</span>'
+ANSWER_HTML = f"No, you cannot attack {CHIP_1}."
 
 
 class FakeSearcher:
@@ -46,9 +56,13 @@ class FakeProvider:
     def __init__(self, reply: str | Exception = "No, you cannot attack [1].") -> None:
         self.reply = reply
         self.calls = 0
+        self.messages: list[Message] = []
+        self.max_tokens = 0
 
     def complete(self, messages: Sequence[Message], *, max_tokens: int = 1024) -> Completion:
         self.calls += 1
+        self.messages = list(messages)
+        self.max_tokens = max_tokens
         if isinstance(self.reply, Exception):
             raise self.reply
         return Completion(self.reply, self.model, 10, 5)
@@ -86,11 +100,36 @@ def fresh_cache() -> Iterator[None]:
     st.cache_resource.clear()
 
 
-def start(monkeypatch: pytest.MonkeyPatch, services: web.Services) -> AppTest:
+class FakeClock:
+    """Moves `step` seconds on every reading, so the cooldown never fires unless step is small."""
+
+    def __init__(self, step: float = 60.0) -> None:
+        self.now = 1000.0
+        self.step = step
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    fake = FakeClock()
+    monkeypatch.setattr(web, "CLOCK", fake)
+    return fake
+
+
+def start(
+    monkeypatch: pytest.MonkeyPatch, services: web.Services, *, human: bool = True
+) -> AppTest:
+    """Open the page and, unless human=False, click "Start asking"."""
     monkeypatch.setattr(web, "SERVICES_FACTORY", lambda: services)
     app = AppTest.from_function(run_app, default_timeout=10)
     app.run()
     assert not app.exception, app.exception
+    if human:
+        app.button(key="start").click().run()
+        assert not app.exception, app.exception
     return app
 
 
@@ -116,10 +155,13 @@ def test_question_gets_answer_with_badged_cited_sources(monkeypatch: pytest.Monk
     services = make_services()
     app = ask(start(monkeypatch, services), "Can I attack on my first turn?")
     rendered = texts(app)
-    assert "No, you cannot attack [1]." in rendered
+    assert ANSWER_HTML in rendered
+    assert '<span class="yr-verdict yr-no">NO</span>' in rendered
     assert "RULEBOOK" in rendered and "RULING" in rendered
     assert re.search(r"\[1\].*yr-cited", rendered)
-    assert "chunk text never shown" not in rendered
+    # Card rulings get a preview of their text; the rulebook's text is never shown.
+    assert '<p class="yr-preview">chunk text never shown</p>' in rendered
+    assert rendered.count("chunk text never shown") == 1
     assert app.expander[0].label == "Sources (2)"
     assert services.limiter.remaining_today() == 99
 
@@ -130,7 +172,7 @@ def test_example_button_asks_that_question(monkeypatch: pytest.MonkeyPatch) -> N
     app.button(key="example_0").click().run()
     assert not app.exception
     assert web.EXAMPLES[0] in texts(app)
-    assert "No, you cannot attack [1]." in texts(app)
+    assert ANSWER_HTML in texts(app)
     assert not [b for b in app.button if b.key and b.key.startswith("example_")]
 
 
@@ -188,6 +230,52 @@ def test_follow_up_uses_history_and_shows_rewrite(monkeypatch: pytest.MonkeyPatc
     ask(app, "Can it attack directly?")
     assert provider.calls == 3  # answer, rewrite, answer
     assert "Searched as: Can Rapid Warrior attack directly?" in texts(app)
+
+
+def test_answer_html_is_escaped_and_never_makes_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = "Yes <script>alert(1)</script> [x](javascript:alert(1)) ![i](https://e.test/i.png) [1]"
+    app = ask(start(monkeypatch, make_services(provider=FakeProvider(reply))), "<b>hi</b>")
+    rendered = texts(app)
+    assert "<script>" not in rendered and "<b>hi</b>" not in rendered
+    assert "&lt;script&gt;" in rendered and "&lt;b&gt;hi&lt;/b&gt;" in rendered
+    assert "<a " not in rendered
+    assert "<img" not in rendered
+    assert '<span class="yr-verdict yr-yes">YES</span>' in rendered
+
+
+def test_off_topic_reply_has_no_sources_or_badge_and_is_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FakeProvider(OFF_TOPIC_REPLY + " No, really.")
+    services = make_services(provider=provider)
+    app = ask(start(monkeypatch, services), "What is 17 times 23?")
+    assistant = app.chat_message[1]
+    shown = "\n".join(str(m.value) for m in assistant.markdown)
+    assert OFF_TOPIC_REPLY in shown
+    assert "No, really" not in shown
+    assert "yr-verdict" not in shown
+    assert not assistant.expander
+    assert services.limiter.remaining_today() == 99
+    assert app.session_state["messages"][-1]["sources"] == ""
+
+
+def test_build_services_uses_the_demo_prompt_and_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = Settings(data_dir=tmp_path, user_agent="t", request_delay_seconds=0.0)
+    provider = FakeProvider()
+    monkeypatch.setattr(web, "load_settings", lambda extra_vars: settings)
+    monkeypatch.setattr(web, "ensure_index", lambda *args, **kwargs: None)
+    monkeypatch.setattr(web, "FastEmbedder", lambda *args: object())
+    monkeypatch.setattr(web, "Retriever", lambda *args, **kwargs: FakeSearcher(HITS))
+    monkeypatch.setattr(web, "make_provider", lambda s: provider)
+    monkeypatch.setattr(web, "_secret_vars", dict)
+    services = web.build_services()
+    assert services.answerer is not None
+    services.answerer.answer("Can I attack?")
+    assert provider.messages[0].content == DEMO_SYSTEM_PROMPT
+    assert provider.max_tokens == DEMO_MAX_TOKENS
+    assert services.trusted_proxies == settings.trusted_proxies
 
 
 def test_chat_messages_use_themed_icons_not_default_avatars(
@@ -272,3 +360,139 @@ def test_cli_web_runs_headless_so_it_never_waits_for_the_email_prompt(
     assert cli.main(["web"]) == 0
     command = calls[0]
     assert command[command.index("--server.headless") + 1] == "true"
+
+
+class StreamingFake(FakeProvider):
+    """Streams its reply in pieces; `fail_after` raises LLMError after that many pieces."""
+
+    def __init__(self, reply: str = "No, you cannot attack [1].", fail_after: int | None = None):
+        super().__init__(reply)
+        self.fail_after = fail_after
+        self.streamed = 0
+
+    def stream(
+        self,
+        messages: Sequence[Message],
+        *,
+        on_delta: Callable[[str], None],
+        max_tokens: int = 1024,
+    ) -> Completion:
+        self.streamed += 1
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        text = self.reply
+        for i, piece in enumerate(text.split(" ")):
+            if self.fail_after is not None and i == self.fail_after:
+                raise LLMError("stream dropped")
+            on_delta(piece if i == 0 else " " + piece)
+        return Completion(text, self.model, 10, 5)
+
+
+def test_streamed_answer_renders_partials_with_chips_then_the_final_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rendered: list[tuple[str, int]] = []
+    real = web.answer_html
+
+    def spy(text: str, hits: Sequence[Hit]) -> str:
+        rendered.append((text, len(hits)))
+        return real(text, hits)
+
+    monkeypatch.setattr(web, "answer_html", spy)
+    provider = StreamingFake()
+    services = make_services(provider=provider)
+    app = ask(start(monkeypatch, services), "Can I attack on my first turn?")
+    assert provider.streamed == 1 and provider.calls == 0
+    partials = [text for text, n_hits in rendered if n_hits == 2]
+    assert partials[:2] == ["No,", "No, you"]  # each delta re-rendered, with the hits
+    assert ANSWER_HTML in texts(app)
+    assert '<span class="yr-verdict yr-no">NO</span>' in texts(app)
+    assert app.expander[0].label == "Sources (2)"
+    assert services.limiter.remaining_today() == 99
+
+
+def test_stream_failing_midway_shows_unavailable_and_refunds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    services = make_services(provider=StreamingFake(fail_after=2))
+    app = ask(start(monkeypatch, services), "Can I attack?")
+    shown = texts(app)
+    assert "language model is unavailable" in shown
+    assert "No, you" not in shown  # the partial text was replaced, not kept
+    assert app.expander[-1].label == "Sources (2)"
+    assert services.limiter.remaining_today() == 100
+
+
+def test_stream_with_empty_text_shows_unavailable_and_refunds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    services = make_services(provider=StreamingFake(LLMError("empty response")))
+    app = ask(start(monkeypatch, services), "Can I attack?")
+    assert "language model is unavailable" in texts(app)
+    assert services.limiter.remaining_today() == 100
+
+
+# --- bot friction ---
+
+
+def test_before_start_input_and_examples_are_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = start(monkeypatch, make_services(), human=False)
+    assert app.chat_input[0].disabled
+    examples = [b for b in app.button if b.key and b.key.startswith("example_")]
+    assert examples and all(b.disabled for b in examples)
+    assert app.button(key="start").label == "Start asking"
+    assert "keeps scripts from using up" in texts(app)
+
+
+def test_start_asking_enables_input_and_hides_the_button(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = start(monkeypatch, make_services())
+    assert app.session_state["human"] is True
+    assert not app.chat_input[0].disabled
+    assert not [b for b in app.button if b.key == "start"]
+    assert not any(b.disabled for b in app.button if b.key and b.key.startswith("example_"))
+
+
+def test_cooldown_blocks_a_quick_second_question_without_search_or_count(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock
+) -> None:
+    clock.step = 1.0  # one second between readings
+    provider = FakeProvider()
+    services = make_services(provider=provider)
+    app = start(monkeypatch, services)
+    ask(app, "First question?")
+    ask(app, "Second question?")
+    assert "Please wait a few seconds between questions." in texts(app)
+    assert provider.calls == 1
+    assert isinstance(services.searcher, FakeSearcher)
+    assert services.searcher.queries == ["First question?"]
+    assert services.limiter.remaining_today() == 99
+
+
+def test_session_cap_stops_questions_without_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FakeProvider()
+    services = make_services(provider=provider)
+    app = start(monkeypatch, services)
+    app.session_state["asked"] = SESSION_QUESTION_CAP
+    ask(app, "One more?")
+    assert f"This session has reached {SESSION_QUESTION_CAP} questions." in texts(app)
+    assert provider.calls == 0
+    assert services.limiter.remaining_today() == 100
+
+
+def test_invalid_question_skips_the_session_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = start(monkeypatch, make_services())
+    ask(app, "x" * 301)
+    assert app.session_state["asked"] == 0
+    assert app.session_state["last_asked"] is None
+
+
+def test_new_conversation_keeps_human_cap_and_cooldown(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = ask(start(monkeypatch, make_services()), "Can I attack?")
+    last = app.session_state["last_asked"]
+    app.button(key="new_conversation").click().run()
+    assert app.session_state["human"] is True
+    assert app.session_state["asked"] == 1
+    assert app.session_state["last_asked"] == last
+    assert not app.chat_input[0].disabled

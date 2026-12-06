@@ -7,11 +7,12 @@ sources, so `[n]` always refers to the current source list.
 
 import re
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from yugioh_rag.answer import Answer, Answerer
 from yugioh_rag.llm import Completion, LLMProvider, Message
+from yugioh_rag.retrieval.search import Hit
 
 HISTORY_TURNS = 3
 HISTORY_ANSWER_CHARS = 400
@@ -128,13 +129,20 @@ class Conversation:
             return Rewrite(question, False, completion)
         return Rewrite(text, True, completion)
 
-    def ask(self, question: str) -> ChatTurn:
+    def ask(
+        self,
+        question: str,
+        *,
+        on_delta: Callable[[str], None] | None = None,
+        on_sources: Callable[[list[Hit]], None] | None = None,
+    ) -> ChatTurn:
         """rewrite -> answerer.answer(rewrite.question) -> append Turn, keep last max_turns.
 
+        `on_delta` and `on_sources` go to `Answerer.answer`; the rewrite is never streamed.
         Any error (LLMError included) propagates and leaves the history unchanged.
         """
         rewrite = self.rewrite(question)
-        answer = self._answerer.answer(rewrite.question)
+        answer = self._answerer.answer(rewrite.question, on_delta=on_delta, on_sources=on_sources)
         self._history.append(Turn(rewrite.question, history_answer(answer.text)))
         return ChatTurn(answer, rewrite)
 

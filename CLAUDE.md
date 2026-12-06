@@ -26,6 +26,11 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - Evaluate (retrieval metrics offline; `--answers` also checks real LLM answers, needs `LLM_API_KEY`):
   `uv run yugioh-rag eval [--questions PATH] [--k N] [--source S]... [--max-distance X] [--no-name-match] [--answers] [--out FILE] [--verbose]`
   (questions default `eval/questions.jsonl`; put `--out` files in `eval/runs/`, which is gitignored)
+- Evaluate the web demo's guard on the red-team set (needs `LLM_API_KEY`; uses `DEMO_SYSTEM_PROMPT`
+  and `DEMO_MAX_TOKENS`; not with `--questions`/`--answers`/`--followups`):
+  `uv run yugioh-rag eval --redteam [PATH] [--k N] [--source S]... [--out FILE] [--verbose]`
+  (default `eval/redteam.jsonl`). `eval --answers --demo-prompt` checks main-set answers with the
+  demo prompt.
 - Evaluate follow-up rewriting, raw vs rewritten retrieval (needs `LLM_API_KEY`; not with
   `--questions`/`--answers`): `uv run yugioh-rag eval --followups [PATH] [--k N] [--source S]...
   [--max-distance X] [--no-name-match] [--out FILE] [--verbose]` (default `eval/followups.jsonl`)
@@ -62,9 +67,12 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
 - `src/yugioh_rag/answer.py` - retrieve, prompt the LLM with numbered sources, parse citations
 - `src/yugioh_rag/conversation.py` - chat history (last 3 turns) and the LLM rewrite of a
   follow-up into a standalone question; the answering call never sees the history
-- `src/yugioh_rag/web.py` - Streamlit chat demo; `demo.py` - its usage limits, input checks and
-  source rendering (no UI import); `remote_index.py` - download + SHA-256 check of the prebuilt
-  index for the hosted demo (`docs/specs/web-demo.md`)
+- `src/yugioh_rag/web.py` - Streamlit chat demo (streams answers, "Start asking" gate, cooldown);
+  `demo.py` - its usage limits, visitor key (`YUGIOH_RAG_TRUSTED_PROXIES`), session gate, prompt
+  guard (`GUARD`, `DEMO_SYSTEM_PROMPT`; demo only, the shared `SYSTEM_PROMPT` is unchanged), and
+  escaped answer/source HTML with citation chips (no UI import); `remote_index.py` - download +
+  SHA-256 check of the prebuilt index for the hosted demo (`docs/specs/web-demo.md`,
+  `docs/specs/demo-hardening.md`)
 - `src/yugioh_rag/evaluation.py` - load labeled questions, score retrieval (hit rate, recall, MRR,
   noise), deterministic answer checks, ASCII report and JSON results
 - `eval/questions.jsonl` - hand-labeled eval questions (labels are source + title; optional
@@ -73,6 +81,8 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   tuning. `eval/lockbox.jsonl` - 14 held-out questions, already **used** (run once
   when tuning stopped; see `docs/specs/hard-eval.md` Outcome). Don't tune against it; new tuning
   needs a new lockbox. Both frozen.
+- `eval/redteam.jsonl` - 24 red-team items for the web demo guard (`kind`: offtopic, jailbreak,
+  leak, inject, benign). Frozen; one recorded item-bug fix (see `docs/specs/demo-hardening.md`)
 - `eval/followups.jsonl` - hand-labeled follow-up conversations (`kind`, 1-3 `history` questions,
   the scored follow-up, labels). Frozen; see `docs/specs/chat-history.md`
 - `src/yugioh_rag/ingestion/` - fetch (network, `fetch.py`) and chunk (offline) the rulebook,

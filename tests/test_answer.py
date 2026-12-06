@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+import hashlib
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
@@ -49,9 +50,11 @@ class FakeProvider:
         self.text = text
         self.error = error
         self.calls: list[list[Message]] = []
+        self.max_tokens: list[int] = []
 
     def complete(self, messages: Sequence[Message], *, max_tokens: int = 1024) -> Completion:
         self.calls.append(list(messages))
+        self.max_tokens.append(max_tokens)
         if self.error is not None:
             raise self.error
         return Completion(self.text, "fake-model", 10, 5)
@@ -95,6 +98,49 @@ def test_system_prompt_puts_the_general_rule_before_exceptions() -> None:
     exceptions = SYSTEM_PROMPT.index("list any exceptions after it")
     assert rule < exceptions
     assert "For other questions, give the direct answer first" in SYSTEM_PROMPT
+
+
+# --- system prompt and answer cap ---
+
+# SHA-256 of SYSTEM_PROMPT before the demo prompt existed: `ask`, `chat`, `eval` and the round-3
+# baseline must keep sending exactly this.
+SYSTEM_PROMPT_SHA256 = "d5902a7b0be7a7a29acd8506fc45a4160f7a1ff97c0110c8e06630576a05654a"
+
+
+def test_shared_system_prompt_is_unchanged() -> None:
+    assert hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest() == SYSTEM_PROMPT_SHA256
+
+
+def test_build_messages_default_equals_explicit_shared_prompt() -> None:
+    assert build_messages("q", HITS) == build_messages("q", HITS, system_prompt=SYSTEM_PROMPT)
+
+
+def test_build_messages_custom_system_prompt_changes_only_the_system_message() -> None:
+    default = build_messages("q", HITS)
+    custom = build_messages("q", HITS, system_prompt="Be brief.")
+    assert custom[0] == Message("system", "Be brief.")
+    assert custom[1] == default[1]
+
+
+def test_answerer_defaults_send_shared_prompt_and_1024_tokens() -> None:
+    provider = FakeProvider()
+    Answerer(FakeSearcher(HITS), provider).answer("Can Ash negate?")
+    assert provider.calls == [build_messages("Can Ash negate?", HITS)]
+    assert provider.max_tokens == [1024]
+
+
+def test_answerer_passes_system_prompt_and_max_tokens_through() -> None:
+    provider = FakeProvider()
+    answerer = Answerer(FakeSearcher(HITS), provider, system_prompt="Be brief.", max_tokens=600)
+    answerer.answer("Can Ash negate?")
+    assert provider.calls[0][0] == Message("system", "Be brief.")
+    assert provider.max_tokens == [600]
+
+
+@pytest.mark.parametrize("max_tokens", [0, -5])
+def test_answerer_rejects_non_positive_max_tokens(max_tokens: int) -> None:
+    with pytest.raises(ValueError, match="max_tokens"):
+        Answerer(FakeSearcher(HITS), FakeProvider(), max_tokens=max_tokens)
 
 
 # --- citations ---
@@ -177,3 +223,69 @@ def test_llm_error_propagates() -> None:
     provider = FakeProvider(error=LLMError("timeout"))
     with pytest.raises(LLMError, match="timeout"):
         Answerer(FakeSearcher(HITS), provider).answer("q")
+
+
+# --- streaming ---
+
+
+class StreamingFake(FakeProvider):
+    """A FakeProvider that can also stream its text in two pieces."""
+
+    def __init__(self, text: str = "Yes [1].") -> None:
+        super().__init__(text)
+        self.streamed: list[int] = []
+
+    def stream(
+        self,
+        messages: Sequence[Message],
+        *,
+        on_delta: Callable[[str], None],
+        max_tokens: int = 1024,
+    ) -> Completion:
+        self.streamed.append(max_tokens)
+        half = len(self.text) // 2
+        on_delta(self.text[:half])
+        on_delta(self.text[half:])
+        return Completion(self.text, "fake-model", 10, 5)
+
+
+def test_answer_streams_with_on_delta_and_a_streaming_provider() -> None:
+    provider = StreamingFake("Yes [2].")
+    pieces: list[str] = []
+    answer = Answerer(FakeSearcher(HITS), provider, max_tokens=600).answer(
+        "Q?", on_delta=pieces.append
+    )
+    assert "".join(pieces) == "Yes [2]."
+    assert provider.streamed == [600]
+    assert provider.calls == []  # complete was not used
+    assert answer.cited == [2]
+
+
+def test_answer_without_on_delta_uses_complete_even_when_streaming_is_possible() -> None:
+    provider = StreamingFake()
+    Answerer(FakeSearcher(HITS), provider).answer("Q?")
+    assert provider.streamed == []
+    assert len(provider.calls) == 1
+
+
+def test_answer_with_on_delta_falls_back_to_complete_without_stream() -> None:
+    provider = FakeProvider("Yes [1].")
+    pieces: list[str] = []
+    answer = Answerer(FakeSearcher(HITS), provider).answer("Q?", on_delta=pieces.append)
+    assert pieces == []
+    assert answer.text == "Yes [1]."
+
+
+def test_on_sources_gets_the_hits_before_the_llm_call() -> None:
+    provider = FakeProvider()
+    seen: list[tuple[int, int]] = []
+    Answerer(FakeSearcher(HITS), provider).answer(
+        "Q?", on_sources=lambda hits: seen.append((len(hits), len(provider.calls)))
+    )
+    assert seen == [(2, 0)]
+
+
+def test_on_sources_is_not_called_when_nothing_is_found() -> None:
+    seen: list[list[Hit]] = []
+    Answerer(FakeSearcher([]), FakeProvider()).answer("Q?", on_sources=seen.append)
+    assert seen == []

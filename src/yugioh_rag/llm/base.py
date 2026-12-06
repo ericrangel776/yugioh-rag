@@ -1,8 +1,8 @@
 """The provider interface every LLM vendor module implements."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 Role = Literal["system", "user", "assistant"]
 
@@ -41,3 +41,17 @@ class LLMProvider(Protocol):
     def model(self) -> str: ...
 
     def complete(self, messages: Sequence[Message], *, max_tokens: int = 1024) -> Completion: ...
+
+
+@runtime_checkable
+class StreamingProvider(LLMProvider, Protocol):
+    """A provider that can also stream: `on_delta` gets each piece of text as it arrives, and
+    the return value is the same Completion `complete` would give."""
+
+    def stream(
+        self,
+        messages: Sequence[Message],
+        *,
+        on_delta: Callable[[str], None],
+        max_tokens: int = 1024,
+    ) -> Completion: ...

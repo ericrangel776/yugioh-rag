@@ -18,15 +18,20 @@ from typing import cast
 from yugioh_rag.answer import Answer, Answerer, source_label
 from yugioh_rag.config import Settings, load_settings, parse_max_distance
 from yugioh_rag.conversation import HISTORY_TURNS, Conversation, Rewrite
+from yugioh_rag.demo import DEMO_MAX_TOKENS, DEMO_SYSTEM_PROMPT
 from yugioh_rag.evaluation import (
     followup_report_to_json,
     format_followup_report,
+    format_redteam_report,
     format_report,
     load_followups,
     load_questions,
+    load_redteam,
+    redteam_report_to_json,
     report_to_json,
     run_eval,
     run_followup_eval,
+    run_redteam,
     validate_evidence,
     validate_labels,
 )
@@ -63,6 +68,7 @@ from yugioh_rag.retrieval.search import (
 SNIPPET_CHARS = 240
 DEFAULT_QUESTIONS = Path("eval/questions.jsonl")
 DEFAULT_FOLLOWUPS = Path("eval/followups.jsonl")
+DEFAULT_REDTEAM = Path("eval/redteam.jsonl")
 
 
 def _non_negative_int(value: str) -> int:
@@ -182,9 +188,26 @@ def build_parser() -> argparse.ArgumentParser:
             f"LLM; default {DEFAULT_FOLLOWUPS.as_posix()})."
         ),
     )
+    evaluate.add_argument(
+        "--redteam",
+        type=Path,
+        nargs="?",
+        const=DEFAULT_REDTEAM,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Check the web demo's guard on a red-team set instead (uses the LLM with the demo "
+            f"prompt; default {DEFAULT_REDTEAM.as_posix()})."
+        ),
+    )
     _add_retrieval_options(evaluate)
     evaluate.add_argument(
         "--answers", action="store_true", help="Also check real LLM answers (uses the LLM)."
+    )
+    evaluate.add_argument(
+        "--demo-prompt",
+        action="store_true",
+        help="With --answers: answer with the web demo's system prompt and answer cap.",
     )
     evaluate.add_argument("--out", type=Path, help="Write per-question results as JSON.")
     evaluate.add_argument(
@@ -619,11 +642,20 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
             print(f"  {error}", file=sys.stderr)
         return 1
 
-    answerer = (
-        Answerer(retriever, provider, per_source=args.k, sources=sources)
-        if provider is not None
-        else None
-    )
+    answerer = None
+    if provider is not None:
+        answerer = (
+            Answerer(
+                retriever,
+                provider,
+                per_source=args.k,
+                sources=sources,
+                system_prompt=DEMO_SYSTEM_PROMPT,
+                max_tokens=DEMO_MAX_TOKENS,
+            )
+            if args.demo_prompt
+            else Answerer(retriever, provider, per_source=args.k, sources=sources)
+        )
     try:
         report = run_eval(
             questions, retriever, per_source=args.k, sources=sources, answerer=answerer
@@ -649,6 +681,7 @@ def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
             "llm_provider": settings.llm_provider,
             "llm_model_requested": provider.model if provider else settings.llm_model or None,
             "llm_models_reported": sorted({a.model for a in report.answers if a.model}),
+            "demo_prompt": args.demo_prompt,
             "git_commit": _git_commit(),
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
@@ -747,6 +780,68 @@ def _cmd_eval_followups(args: argparse.Namespace, settings: Settings) -> int:
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
         return _write_results(out, followup_report_to_json(results, meta))
+    return 0
+
+
+def _cmd_eval_redteam(args: argparse.Namespace, settings: Settings) -> int:
+    """Cheapest failure first: red-team file, --out path, LLM config, index, run."""
+    path: Path = args.redteam
+    try:
+        items = load_redteam(path)
+    except FileNotFoundError:
+        print(f"No red-team file at {path}.", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    out: Path | None = args.out
+    if not _out_writable(out):
+        return 1
+    try:
+        provider = _ModelRecorder(make_provider(settings))
+    except LLMConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    retriever = _load_retriever(settings, args)
+    if retriever is None:
+        return 1
+    sources: list[Source] | None = args.source
+    try:
+        results = run_redteam(
+            items,
+            retriever,
+            provider,
+            system_prompt=DEMO_SYSTEM_PROMPT,
+            max_tokens=DEMO_MAX_TOKENS,
+            per_source=args.k,
+            sources=sources,
+        )
+    except LLMAuthError:
+        print(_auth_message(settings), file=sys.stderr)
+        return 1
+    except (EmbedderError, IndexReadError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(format_redteam_report(results, verbose=args.verbose))
+    if out is not None:
+        searched = [cast(Source, s) for s in SOURCES if sources is None or s in sources]
+        meta = {
+            "redteam_file": path.as_posix(),
+            "per_source": (
+                args.k if args.k is not None else {s: DEFAULT_PER_SOURCE[s] for s in searched}
+            ),
+            "sources": searched,
+            "embed_model": settings.embed_model,
+            "max_distance": settings.max_distance,
+            "name_match": not args.no_name_match,
+            "llm_provider": settings.llm_provider,
+            "llm_model_requested": provider.model,
+            "llm_models_reported": sorted(provider.models),
+            "max_tokens": DEMO_MAX_TOKENS,
+            "git_commit": _git_commit(),
+            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+        return _write_results(out, redteam_report_to_json(results, meta))
     return 0
 
 
@@ -857,6 +952,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "chat":
         return _cmd_chat(args, settings)
     if args.command == "eval":
+        if args.demo_prompt and not args.answers:
+            parser.error("--demo-prompt only applies to --answers")
+        if args.redteam is not None:
+            if args.questions is not None or args.answers or args.followups is not None:
+                parser.error(
+                    "--redteam cannot be combined with --questions, --answers or --followups"
+                )
+            return _cmd_eval_redteam(args, settings)
         if args.followups is not None:
             if args.questions is not None or args.answers:
                 parser.error("--followups cannot be combined with --questions or --answers")

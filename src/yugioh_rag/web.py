@@ -18,8 +18,11 @@ from yugioh_rag.answer import Answerer, Searcher
 from yugioh_rag.config import load_settings
 from yugioh_rag.conversation import Conversation
 from yugioh_rag.demo import (
+    DEMO_MAX_TOKENS,
+    DEMO_SYSTEM_PROMPT,
     LLM_UNAVAILABLE,
     NO_KEY,
+    OFF_TOPIC_REPLY,
     UsageLimiter,
     answer_html,
     client_key,
@@ -128,7 +131,16 @@ def build_services() -> Services:
     return Services(
         searcher=retriever,
         provider=provider,
-        answerer=Answerer(retriever, provider) if provider else None,
+        answerer=(
+            Answerer(
+                retriever,
+                provider,
+                system_prompt=DEMO_SYSTEM_PROMPT,
+                max_tokens=DEMO_MAX_TOKENS,
+            )
+            if provider
+            else None
+        ),
         limiter=UsageLimiter(settings.demo_hourly_limit, settings.demo_daily_limit),
         hourly_limit=settings.demo_hourly_limit,
         trusted_proxies=settings.trusted_proxies,
@@ -222,6 +234,8 @@ def respond(services: Services, question: str) -> dict[str, str]:
     if answer.completion is None:  # no hits: the LLM answer call was skipped
         services.limiter.refund(client)
     content = answer.text
+    if content.startswith(OFF_TOPIC_REPLY):  # counted: it cost an LLM call
+        return _message("assistant", OFF_TOPIC_REPLY, plain_html(OFF_TOPIC_REPLY))
     body = verdict_badge(content) + answer_html(content, answer.sources)
     if turn.rewrite.changed:
         content = f"{content}\n\nSearched as: {turn.rewrite.question}"

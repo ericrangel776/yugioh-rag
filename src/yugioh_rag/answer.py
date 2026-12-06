@@ -63,9 +63,11 @@ def format_context(hits: Sequence[Hit]) -> str:
     )
 
 
-def build_messages(question: str, hits: Sequence[Hit]) -> list[Message]:
+def build_messages(
+    question: str, hits: Sequence[Hit], *, system_prompt: str = SYSTEM_PROMPT
+) -> list[Message]:
     return [
-        Message("system", SYSTEM_PROMPT),
+        Message("system", system_prompt),
         Message("user", f"Sources:\n\n{format_context(hits)}\n\nQuestion: {question}"),
     ]
 
@@ -88,13 +90,19 @@ class Answerer:
         *,
         per_source: int | None = None,
         sources: Sequence[Source] | None = None,
+        system_prompt: str = SYSTEM_PROMPT,
+        max_tokens: int = 1024,
     ) -> None:
         if per_source is not None and per_source < 1:
             raise ValueError("per_source must be at least 1")
+        if max_tokens < 1:
+            raise ValueError("max_tokens must be at least 1")
         self._searcher = searcher
         self._provider = provider
         self._per_source = per_source
         self._sources = sources
+        self._system_prompt = system_prompt
+        self._max_tokens = max_tokens
 
     def answer(self, question: str) -> Answer:
         """Retrieve, then ask the LLM. LLMError propagates to the caller."""
@@ -103,6 +111,7 @@ class Answerer:
         hits = self._searcher.search(question, per_source=self._per_source, sources=self._sources)
         if not hits:
             return Answer(question, NO_CONTEXT_ANSWER, [], [], [], None)
-        completion = self._provider.complete(build_messages(question, hits))
+        messages = build_messages(question, hits, system_prompt=self._system_prompt)
+        completion = self._provider.complete(messages, max_tokens=self._max_tokens)
         cited, invalid = parse_citations(completion.text, len(hits))
         return Answer(question, completion.text, hits, cited, invalid, completion)

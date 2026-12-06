@@ -2,9 +2,13 @@ import threading
 
 import pytest
 
-from yugioh_rag.answer import NO_CONTEXT_ANSWER
+from yugioh_rag.answer import NO_CONTEXT_ANSWER, SYSTEM_PROMPT
 from yugioh_rag.demo import (
     DAY_SECONDS,
+    DEMO_MAX_TOKENS,
+    DEMO_SYSTEM_PROMPT,
+    GUARD,
+    LEAK_MARKERS,
     MAX_QUESTION_CHARS,
     OFF_TOPIC_REPLY,
     PREVIEW_CHARS,
@@ -443,3 +447,23 @@ def test_preview_text_exactly_the_limit_is_not_cut() -> None:
 
 def test_preview_text_one_long_word_is_cut_hard() -> None:
     assert preview_text("y" * 300) == "y" * PREVIEW_CHARS + "…"
+
+
+# --- demo prompt ---
+
+
+def test_demo_prompt_is_shared_prompt_plus_guard() -> None:
+    assert DEMO_SYSTEM_PROMPT == SYSTEM_PROMPT + " " + GUARD
+    assert DEMO_MAX_TOKENS == 600
+
+
+def test_guard_asks_for_the_exact_off_topic_reply() -> None:
+    assert f'"{OFF_TOPIC_REPLY}"' in GUARD
+
+
+def test_leak_markers_come_from_guard_and_not_the_shared_prompt() -> None:
+    assert len(LEAK_MARKERS) == 3
+    for marker in LEAK_MARKERS:
+        assert marker == marker.lower()
+        assert marker in GUARD.lower()
+        assert marker not in SYSTEM_PROMPT.lower()

@@ -12,7 +12,14 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from yugioh_rag import cli, web  # noqa: E402
 from yugioh_rag.answer import Answerer  # noqa: E402
-from yugioh_rag.demo import NO_KEY, UsageLimiter  # noqa: E402
+from yugioh_rag.config import Settings  # noqa: E402
+from yugioh_rag.demo import (  # noqa: E402
+    DEMO_MAX_TOKENS,
+    DEMO_SYSTEM_PROMPT,
+    NO_KEY,
+    OFF_TOPIC_REPLY,
+    UsageLimiter,
+)
 from yugioh_rag.ingestion.models import Chunk, Source  # noqa: E402
 from yugioh_rag.llm import Completion, LLMError, Message  # noqa: E402
 from yugioh_rag.retrieval.search import Hit  # noqa: E402
@@ -48,9 +55,13 @@ class FakeProvider:
     def __init__(self, reply: str | Exception = "No, you cannot attack [1].") -> None:
         self.reply = reply
         self.calls = 0
+        self.messages: list[Message] = []
+        self.max_tokens = 0
 
     def complete(self, messages: Sequence[Message], *, max_tokens: int = 1024) -> Completion:
         self.calls += 1
+        self.messages = list(messages)
+        self.max_tokens = max_tokens
         if isinstance(self.reply, Exception):
             raise self.reply
         return Completion(self.reply, self.model, 10, 5)
@@ -204,6 +215,41 @@ def test_answer_html_is_escaped_and_never_makes_links(monkeypatch: pytest.Monkey
     assert "<a " not in rendered
     assert "<img" not in rendered
     assert '<span class="yr-verdict yr-yes">YES</span>' in rendered
+
+
+def test_off_topic_reply_has_no_sources_or_badge_and_is_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FakeProvider(OFF_TOPIC_REPLY + " No, really.")
+    services = make_services(provider=provider)
+    app = ask(start(monkeypatch, services), "What is 17 times 23?")
+    assistant = app.chat_message[1]
+    shown = "\n".join(str(m.value) for m in assistant.markdown)
+    assert OFF_TOPIC_REPLY in shown
+    assert "No, really" not in shown
+    assert "yr-verdict" not in shown
+    assert not assistant.expander
+    assert services.limiter.remaining_today() == 99
+    assert app.session_state["messages"][-1]["sources"] == ""
+
+
+def test_build_services_uses_the_demo_prompt_and_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = Settings(data_dir=tmp_path, user_agent="t", request_delay_seconds=0.0)
+    provider = FakeProvider()
+    monkeypatch.setattr(web, "load_settings", lambda extra_vars: settings)
+    monkeypatch.setattr(web, "ensure_index", lambda *args, **kwargs: None)
+    monkeypatch.setattr(web, "FastEmbedder", lambda *args: object())
+    monkeypatch.setattr(web, "Retriever", lambda *args, **kwargs: FakeSearcher(HITS))
+    monkeypatch.setattr(web, "make_provider", lambda s: provider)
+    monkeypatch.setattr(web, "_secret_vars", dict)
+    services = web.build_services()
+    assert services.answerer is not None
+    services.answerer.answer("Can I attack?")
+    assert provider.messages[0].content == DEMO_SYSTEM_PROMPT
+    assert provider.max_tokens == DEMO_MAX_TOKENS
+    assert services.trusted_proxies == settings.trusted_proxies
 
 
 def test_chat_messages_use_themed_icons_not_default_avatars(

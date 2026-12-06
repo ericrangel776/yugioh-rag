@@ -122,7 +122,9 @@ def test_question_gets_answer_with_badged_cited_sources(monkeypatch: pytest.Monk
     assert '<span class="yr-verdict yr-no">NO</span>' in rendered
     assert "RULEBOOK" in rendered and "RULING" in rendered
     assert re.search(r"\[1\].*yr-cited", rendered)
-    assert "chunk text never shown" not in rendered
+    # Card rulings get a preview of their text; the rulebook's text is never shown.
+    assert '<p class="yr-preview">chunk text never shown</p>' in rendered
+    assert rendered.count("chunk text never shown") == 1
     assert app.expander[0].label == "Sources (2)"
     assert services.limiter.remaining_today() == 99
 

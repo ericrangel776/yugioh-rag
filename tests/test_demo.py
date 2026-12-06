@@ -7,11 +7,13 @@ from yugioh_rag.demo import (
     DAY_SECONDS,
     MAX_QUESTION_CHARS,
     OFF_TOPIC_REPLY,
+    PREVIEW_CHARS,
     UsageLimiter,
     answer_html,
     client_key,
     limit_message,
     plain_html,
+    preview_text,
     source_line,
     sources_html,
     validate_question,
@@ -381,3 +383,63 @@ def test_plain_html_escapes_without_formatting_or_chips() -> None:
 )
 def test_verdict_badge(text: str, expected: str) -> None:
     assert verdict_badge(text) == expected
+
+
+# --- source previews ---
+
+
+def test_card_ruling_source_gets_a_collapsible_preview() -> None:
+    line = source_line(
+        1, hit("card_rulings", "Rapid Warrior", text="It can attack directly."), cited=True
+    )
+    assert line.startswith(
+        '<div class="yr-src"><details><summary><span class="yr-badge yr-ruling">'
+    )
+    assert '</summary><p class="yr-preview">It can attack directly.</p></details></div>' in line
+
+
+def test_card_text_source_gets_a_preview() -> None:
+    line = source_line(1, hit("card_text", "Pot of Greed", text="Draw 2 cards."), cited=False)
+    assert '<p class="yr-preview">Draw 2 cards.</p>' in line
+
+
+@pytest.mark.parametrize("meta", [{}, {"page": "48", "printed_page": "46"}])
+def test_rulebook_source_never_gets_a_preview_even_with_long_text(meta: dict[str, str]) -> None:
+    text = "Konami rulebook prose " * 200
+    line = source_line(1, hit("rulebook", "Tokens", text=text, **meta), cited=True)
+    assert "Konami rulebook prose" not in line
+    assert "<details" not in line and "yr-preview" not in line
+    rendered = sources_html([hit("rulebook", "Tokens", text=text), hit("card_text", "B")])
+    assert "Konami rulebook prose" not in rendered
+
+
+def test_preview_is_escaped_and_has_no_chips() -> None:
+    line = source_line(
+        1, hit("card_rulings", "X", text="<script>x</script> see [1] & **b**"), cited=False
+    )
+    assert "&lt;script&gt;x&lt;/script&gt; see [1] &amp; **b**" in line
+    assert "<script>" not in line and "yr-chip" not in line
+
+
+def test_blank_card_text_gets_no_preview() -> None:
+    assert "<details" not in source_line(1, hit("card_text", "X", text="  "), cited=False)
+
+
+def test_preview_text_short_text_is_kept_with_whitespace_collapsed() -> None:
+    assert preview_text("Draw\n\n2   cards.") == "Draw 2 cards."
+
+
+def test_preview_text_cuts_at_a_word_boundary_and_adds_ellipsis() -> None:
+    text = "word " * 100  # 500 chars
+    preview = preview_text(text)
+    assert preview.endswith("word…")
+    assert len(preview) <= PREVIEW_CHARS + 1
+    assert preview_text("abcdefghij klm", limit=12) == "abcdefghij…"
+
+
+def test_preview_text_exactly_the_limit_is_not_cut() -> None:
+    assert preview_text("x" * PREVIEW_CHARS) == "x" * PREVIEW_CHARS
+
+
+def test_preview_text_one_long_word_is_cut_hard() -> None:
+    assert preview_text("y" * 300) == "y" * PREVIEW_CHARS + "…"

@@ -257,3 +257,7 @@ class StreamingProvider(LLMProvider, Protocol):
 - **Rendering note (step 3)**: `answer_html` returns one line wrapped in `<div>`, so `st.markdown`
   treats it as a raw HTML block and runs no Markdown parsing inside it (an escaped `[x](url)` can't
   become a link). A test pins that the output has no newline.
+- **`<details>` (step 4)**: kept by Streamlit's renderer (checked in the browser on a real Ash
+  Blossom question: 5 `<details>`, 5 previews, toggling works), so no fallback was needed. The
+  preview text (`#B9B4AC`) sits on the page background: 9.17. Streamlit's `p` font size beat
+  `.yr-preview`, so the selector is `.yr-src p.yr-preview`.

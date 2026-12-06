@@ -73,6 +73,8 @@ CSS = """
 .yr-bad { background: #A7ADB6; }
 .yr-yes { background: #2DB3A0; }
 .yr-no { background: #E5484D; }
+.yr-src summary { cursor: pointer; }
+.yr-src p.yr-preview { color: #B9B4AC; font-size: 0.85rem; margin: 0.2rem 0 0.4rem 1.2rem; }
 .yr-verdict { display: inline-block; padding: 0 10px; margin-bottom: 0.35rem;
   border-radius: 999px; font-size: 0.75rem; font-weight: 800; letter-spacing: 0.08em;
   color: #0E1117; }

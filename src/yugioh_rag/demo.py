@@ -18,6 +18,8 @@ from yugioh_rag.evaluation import leading_verdict
 from yugioh_rag.retrieval.search import Hit
 
 MAX_QUESTION_CHARS = 300
+PREVIEW_CHARS = 280
+PREVIEW_SOURCES = frozenset({"card_rulings", "card_text"})  # never the rulebook (© Konami)
 HOUR_SECONDS = 3600.0
 DAY_SECONDS = 86400
 
@@ -236,10 +238,23 @@ def _safe_url(url: str) -> str | None:
     return url if url.startswith(("https://", "http://")) else None
 
 
+def preview_text(text: str, limit: int = PREVIEW_CHARS) -> str:
+    """The first `limit` characters, whitespace collapsed, cut at a word boundary with "…"."""
+    flat = " ".join(text.split())
+    if len(flat) <= limit:
+        return flat
+    cut = flat[: limit + 1]
+    space = cut.rfind(" ")
+    cut = cut[:space] if space > 0 else flat[:limit]
+    return cut.rstrip() + "…"
+
+
 def source_line(n: int, hit: Hit, *, cited: bool) -> str:
     """One source as HTML: type badge, number, title (linked when it has a URL), page.
 
-    Never includes chunk text. All text is escaped.
+    Card text and card rulings also get a collapsible preview of their chunk text. Rulebook
+    hits never include chunk text: the rulebook is © Konami and stays private. All text is
+    escaped.
     """
     chunk = hit.chunk
     label, css = BADGES.get(chunk.source, (chunk.source.upper(), "yr-other"))
@@ -259,7 +274,14 @@ def source_line(n: int, hit: Hit, *, cited: bool) -> str:
         parts.append(f'<span class="yr-where">{html.escape(where)}</span>')
     if cited:
         parts.append('<span class="yr-cited">cited</span>')
-    return f'<div class="yr-src">{" ".join(parts)}</div>'
+    line = " ".join(parts)
+    if chunk.source not in PREVIEW_SOURCES or not chunk.text.strip():
+        return f'<div class="yr-src">{line}</div>'
+    preview = html.escape(preview_text(chunk.text))
+    return (
+        f'<div class="yr-src"><details><summary>{line}</summary>'
+        f'<p class="yr-preview">{preview}</p></details></div>'
+    )
 
 
 def sources_html(hits: Sequence[Hit], cited: Sequence[int] = ()) -> str:

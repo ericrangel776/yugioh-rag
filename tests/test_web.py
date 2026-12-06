@@ -25,6 +25,7 @@ from yugioh_rag.demo import (  # noqa: E402
     OFF_TOPIC_REPLY,
     SEARCH_UNAVAILABLE,
     SESSION_QUESTION_CAP,
+    TRUNCATED_NOTE,
     UsageLimiter,
 )
 from yugioh_rag.ingestion.models import Chunk, Source  # noqa: E402
@@ -61,8 +62,11 @@ class FakeProvider:
     name = "fake"
     model = "fake-model"
 
-    def __init__(self, reply: str | Exception = "No, you cannot attack [1].") -> None:
+    def __init__(
+        self, reply: str | Exception = "No, you cannot attack [1].", *, truncated: bool = False
+    ) -> None:
         self.reply = reply
+        self.truncated = truncated
         self.calls = 0
         self.messages: list[Message] = []
         self.max_tokens = 0
@@ -73,7 +77,7 @@ class FakeProvider:
         self.max_tokens = max_tokens
         if isinstance(self.reply, Exception):
             raise self.reply
-        return Completion(self.reply, self.model, 10, 5)
+        return Completion(self.reply, self.model, 10, 5, truncated=self.truncated)
 
 
 def make_services(
@@ -236,6 +240,17 @@ def test_no_hits_is_not_counted(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "No relevant rules" in texts(app)
     assert provider.calls == 0
     assert services.limiter.remaining_today() == 100
+
+
+def test_cut_off_answer_gets_a_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = FakeProvider("No, you cannot attack [1], unless", truncated=True)
+    app = ask(start(monkeypatch, make_services(provider=provider)), "Can I attack?")
+    assert TRUNCATED_NOTE in texts(app)
+
+
+def test_finished_answer_has_no_cut_off_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = ask(start(monkeypatch, make_services()), "Can I attack?")
+    assert TRUNCATED_NOTE not in texts(app)
 
 
 def test_no_hit_follow_up_is_counted_because_the_rewrite_called_the_llm(

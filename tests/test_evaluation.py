@@ -413,6 +413,17 @@ def test_empty_denominators_are_none() -> None:
         ("I don't know.", None),
         ("I do not know whether it can be chained.", None),
         (NO_CONTEXT_ANSWER, None),
+        # "The sources don't say" is not a "no": the badge and verdict_ok must not read it so.
+        ("I cannot find this in the sources.", None),
+        ("I can't find a ruling on that [1].", None),
+        ("I do not see that in the provided sources.", None),
+        ("It is not covered by the provided sources.", None),
+        ("It isn't mentioned in the rules.", None),
+        ("It cannot be found in the sources.", None),
+        ("It doesn't say whether it can be chained.", None),
+        ("Not mentioned in the sources.", None),
+        ("It cannot be destroyed by battle [1].", "no"),
+        ("No, it is not covered by the effect [1].", "no"),
     ],
 )
 def test_leading_verdict(text: str, expected: str | None) -> None:

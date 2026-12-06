@@ -82,17 +82,23 @@ class UsageLimiter:
         self._recent: dict[str, deque[float]] = {}
         self._day = self._day_of(clock())
         self._used_today = 0
+        self._next_sweep = clock() + HOUR_SECONDS
 
     @staticmethod
     def _day_of(now: float) -> int:
         return int(now // DAY_SECONDS)
 
     def _roll(self, now: float) -> None:
-        """Start a new day's count at the UTC day boundary. Caller holds the lock."""
+        """Start a new day's count at the UTC day boundary, and at most once an hour forget
+        clients with nothing in the last hour, so memory stays bounded. Caller holds the lock."""
         day = self._day_of(now)
         if day != self._day:
             self._day = day
             self._used_today = 0
+        if now >= self._next_sweep:
+            cutoff = now - HOUR_SECONDS
+            self._recent = {c: s for c, s in self._recent.items() if s and s[-1] > cutoff}
+            self._next_sweep = now + HOUR_SECONDS
 
     def _window(self, client: str, now: float) -> deque[float]:
         """The client's timestamps within the last hour. Caller holds the lock."""
@@ -128,6 +134,11 @@ class UsageLimiter:
         with self._lock:
             self._roll(self._clock())
             return max(self._daily - self._used_today, 0)
+
+    def tracked_clients(self) -> int:
+        """How many clients the limiter holds timestamps for (for tests and monitoring)."""
+        with self._lock:
+            return len(self._recent)
 
 
 def _valid_ip(value: str | None) -> str | None:
@@ -346,3 +357,4 @@ LLM_UNAVAILABLE = (
 )
 NO_KEY = "This copy of the demo has no LLM key configured, so it shows the retrieved sources only."
 SEARCH_UNAVAILABLE = "The search index is unavailable right now. Please try again in a few minutes."
+TRUNCATED_NOTE = "This answer reached the length limit and may be cut off."

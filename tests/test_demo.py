@@ -8,6 +8,7 @@ from yugioh_rag.demo import (
     DEMO_MAX_TOKENS,
     DEMO_SYSTEM_PROMPT,
     GUARD,
+    HOUR_SECONDS,
     LEAK_MARKERS,
     MAX_QUESTION_CHARS,
     MIN_SECONDS_BETWEEN_QUESTIONS,
@@ -106,6 +107,29 @@ def test_limiter_refund_without_acquire_is_harmless() -> None:
     limiter = UsageLimiter(hourly=1, daily=5, clock=FakeClock())
     limiter.refund("nobody")
     assert limiter.remaining_today() == 5
+
+
+def test_limiter_forgets_clients_idle_for_an_hour() -> None:
+    clock = FakeClock()
+    limiter = UsageLimiter(hourly=1, daily=100, clock=clock)
+    limiter.acquire("idle")
+    clock.now += 59 * 60
+    limiter.acquire("recent")
+    clock.now += 2 * 60  # "idle" last asked 61 minutes ago, "recent" 2 minutes ago
+    limiter.acquire("new")
+    assert limiter.tracked_clients() == 2  # "recent" and "new"
+    assert limiter.acquire("recent") == "client"  # a kept client is still limited
+    assert limiter.acquire("idle") == "ok"  # a forgotten one starts over, as it would anyway
+
+
+def test_limiter_tracks_no_clients_after_a_long_quiet_spell() -> None:
+    clock = FakeClock()
+    limiter = UsageLimiter(hourly=5, daily=100, clock=clock)
+    for n in range(50):
+        limiter.acquire(f"visitor-{n}")
+    clock.now += 2 * HOUR_SECONDS
+    limiter.remaining_today()
+    assert limiter.tracked_clients() == 0
 
 
 @pytest.mark.parametrize(("hourly", "daily"), [(0, 5), (5, 0), (-1, 5)])
@@ -386,6 +410,7 @@ def test_plain_html_escapes_without_formatting_or_chips() -> None:
         (NO_CONTEXT_ANSWER, ""),
         (OFF_TOPIC_REPLY, ""),
         (f"{OFF_TOPIC_REPLY} No.", ""),
+        ("I cannot find a ruling on this in the provided sources.", ""),
     ],
 )
 def test_verdict_badge(text: str, expected: str) -> None:

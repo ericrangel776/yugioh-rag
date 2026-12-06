@@ -4,6 +4,7 @@ This is the single place that reads configuration and secrets. Other modules
 import settings from here instead of calling os.environ themselves.
 """
 
+import math
 import os
 import re
 from collections.abc import Mapping
@@ -98,6 +99,8 @@ def _read_float(name: str, raw: str, default: float) -> float:
         value = float(raw)
     except ValueError as exc:
         raise ValueError(f"{name} must be a number, got {raw!r}") from exc
+    if not math.isfinite(value):  # float() accepts "nan" and "inf"; time.sleep rejects them
+        raise ValueError(f"{name} must be a finite number, got {raw!r}")
     if value < 0:
         raise ValueError(f"{name} must not be negative, got {raw!r}")
     return value

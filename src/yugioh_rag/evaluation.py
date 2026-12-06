@@ -36,6 +36,9 @@ _NO_WORDS = frozenset(
 )
 _SUBJECTS = frozenset({"you", "it", "they", "we", "i", "it's"})  # "it's" = subject + "is"
 _AUXILIARIES = frozenset({"do", "does", "is", "are", "will"})  # "It does not..." -> "not"
+# After a no-word these say the sources are silent, not that the answer is no:
+# "I cannot find...", "It is not covered...", "It cannot be found...", "It doesn't say...".
+_NOT_FOUND_VERBS = frozenset({"find", "see", "say", "covered", "mentioned", "found"})
 # Openings that come before the verdict: citation markers ("[1]", "[1, 3]:") and "Answer:".
 _LEADING_PREFIX_RE = re.compile(r"\[[\d,\s]+\][\s:,.]*|answer\s*:\s*", re.IGNORECASE)
 _NOT_COVERED_RE = re.compile(
@@ -314,9 +317,9 @@ def leading_verdict(text: str) -> Verdict | None:
     body = text.replace("’", "'").lstrip(_LEADING_JUNK)
     while match := _LEADING_PREFIX_RE.match(body):
         body = body[match.end() :].lstrip(_LEADING_JUNK)
-    words = _FIRST_WORD_RE.findall(body.lower())[:4]
+    words = _FIRST_WORD_RE.findall(body.lower())[:5]
     # "I don't know" admits uncertainty; it is not a "no".
-    if words[:3] == ["i", "don't", "know"] or words == ["i", "do", "not", "know"]:
+    if words[:3] == ["i", "don't", "know"] or words[:4] == ["i", "do", "not", "know"]:
         return None
     # "You cannot..." / "It does not..." state a verdict too: skip one leading subject
     # pronoun, then one auxiliary verb.
@@ -329,6 +332,10 @@ def leading_verdict(text: str) -> Verdict | None:
     word = words[0]
     if word == "yes":
         return "yes"
+    if word in _NO_WORDS and word != "no":  # a leading "No, ..." is always a verdict
+        following = words[2:3] if words[1:2] == ["be"] else words[1:2]
+        if following and following[0] in _NOT_FOUND_VERBS:
+            return None
     if word in _NO_WORDS:
         return "no"
     return None

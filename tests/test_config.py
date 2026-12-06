@@ -57,6 +57,14 @@ def test_negative_delay_raises(monkeypatch: pytest.MonkeyPatch) -> None:
         load_settings()
 
 
+@pytest.mark.parametrize("raw", ["nan", "inf", "Infinity"])
+def test_non_finite_delay_raises(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    # time.sleep(nan) and time.sleep(inf) fail mid-fetch; reject them when settings load.
+    monkeypatch.setenv("YUGIOH_RAG_REQUEST_DELAY", raw)
+    with pytest.raises(ValueError, match="YUGIOH_RAG_REQUEST_DELAY must be a finite number"):
+        load_settings()
+
+
 def test_embed_model_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("YUGIOH_RAG_EMBED_MODEL", "  BAAI/bge-base-en-v1.5 ")
     assert load_settings().embed_model == "BAAI/bge-base-en-v1.5"

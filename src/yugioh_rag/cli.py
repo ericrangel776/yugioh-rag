@@ -66,6 +66,7 @@ from yugioh_rag.retrieval.search import (
 )
 
 SNIPPET_CHARS = 240
+TRUNCATED_WARNING = "Warning: the answer reached the length limit and may be cut off."
 DEFAULT_QUESTIONS = Path("eval/questions.jsonl")
 DEFAULT_FOLLOWUPS = Path("eval/followups.jsonl")
 DEFAULT_REDTEAM = Path("eval/redteam.jsonl")
@@ -500,6 +501,8 @@ def _print_answer(answer: Answer, show_context: bool) -> None:
     completion = answer.completion
     if completion is None:  # no hits: the LLM was not called
         return
+    if completion.truncated:
+        print(TRUNCATED_WARNING, file=sys.stderr)
     print()
     print("Sources:")
     for number, hit in enumerate(answer.sources, start=1):

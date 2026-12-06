@@ -19,6 +19,7 @@ class Completion:
     model: str  # model name the API reports
     input_tokens: int | None
     output_tokens: int | None
+    truncated: bool = False  # the reply stopped at max_tokens, so it may end mid-sentence
 
 
 class LLMError(Exception):

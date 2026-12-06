@@ -26,6 +26,7 @@ from yugioh_rag.demo import (
     NO_KEY,
     OFF_TOPIC_REPLY,
     SEARCH_UNAVAILABLE,
+    TRUNCATED_NOTE,
     UsageLimiter,
     answer_html,
     client_key,
@@ -293,6 +294,9 @@ def respond(
     if content.startswith(OFF_TOPIC_REPLY):  # counted: it cost an LLM call
         return _message("assistant", OFF_TOPIC_REPLY, plain_html(OFF_TOPIC_REPLY))
     body = verdict_badge(content) + answer_html(content, answer.sources)
+    if answer.completion is not None and answer.completion.truncated:
+        content = f"{content}\n\n{TRUNCATED_NOTE}"
+        body += f'<p class="yr-note"><em>{html.escape(TRUNCATED_NOTE)}</em></p>'
     if rewrite.changed:
         content = f"{content}\n\nSearched as: {rewrite.question}"
         body += f'<p class="yr-note"><em>Searched as: {html.escape(rewrite.question)}</em></p>'

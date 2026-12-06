@@ -5,7 +5,7 @@ import httpx2  # openai 3.x's HTTP library; used only to build real SDK exceptio
 import openai
 import pytest
 
-from yugioh_rag.llm import LLMAuthError, LLMError, Message
+from yugioh_rag.llm import Completion, LLMAuthError, LLMError, Message, StreamingProvider
 from yugioh_rag.llm.deepseek import DEFAULT_MODEL, DeepSeekProvider
 
 REQUEST = httpx2.Request("POST", "https://api.deepseek.com/chat/completions")
@@ -123,3 +123,108 @@ def test_rate_limit_raises_llm_error() -> None:
     with pytest.raises(LLMError, match="slow down") as info:
         make_provider(FakeClient(error=error)).complete(MESSAGES)
     assert not isinstance(info.value, LLMAuthError)
+
+
+# --- streaming ---
+
+
+def chunk(
+    content: str | None = None,
+    *,
+    usage: Any = None,
+    model: str = "deepseek-chat",
+    choices: bool = True,
+) -> SimpleNamespace:
+    choice = SimpleNamespace(delta=SimpleNamespace(content=content))
+    return SimpleNamespace(choices=[choice] if choices else [], usage=usage, model=model)
+
+
+class FailingStream:
+    """Yields some chunks, then raises like a dropped connection mid-stream."""
+
+    def __init__(self, chunks: list[Any], error: Exception) -> None:
+        self._chunks = chunks
+        self._error = error
+
+    def __iter__(self) -> Any:
+        yield from self._chunks
+        raise self._error
+
+
+def test_provider_is_a_streaming_provider() -> None:
+    assert isinstance(make_provider(FakeClient()), StreamingProvider)
+
+
+def test_stream_sends_deltas_and_returns_the_completion() -> None:
+    usage = SimpleNamespace(prompt_tokens=120, completion_tokens=3)
+    stream = [
+        chunk(" No"),
+        chunk(None),
+        chunk(", you"),
+        chunk(" cannot [1]. ", model="deepseek-v9"),
+        chunk(choices=False, usage=usage, model="deepseek-v9"),
+    ]
+    client = FakeClient(stream)
+    pieces: list[str] = []
+    completion = make_provider(client).stream(MESSAGES, on_delta=pieces.append, max_tokens=600)
+    assert pieces == [" No", ", you", " cannot [1]. "]
+    assert completion == Completion("No, you cannot [1].", "deepseek-v9", 120, 3)
+    assert client.calls == [
+        {
+            "model": "deepseek-chat",
+            "messages": [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Hi?"},
+            ],
+            "temperature": 0,
+            "max_tokens": 600,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+    ]
+
+
+def test_stream_without_usage_gives_none_token_counts() -> None:
+    completion = make_provider(FakeClient([chunk("Yes.")])).stream(
+        MESSAGES, on_delta=lambda piece: None
+    )
+    assert (completion.input_tokens, completion.output_tokens) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "stream", [[], [chunk(None)], [chunk("  "), chunk("\n")], [chunk(choices=False)]]
+)
+def test_stream_with_empty_text_raises_llm_error(stream: list[Any]) -> None:
+    with pytest.raises(LLMError, match="empty response"):
+        make_provider(FakeClient(stream)).stream(MESSAGES, on_delta=lambda piece: None)
+
+
+def test_stream_error_after_some_deltas_raises_llm_error() -> None:
+    error = openai.APIConnectionError(request=REQUEST)
+    pieces: list[str] = []
+    provider = make_provider(FakeClient(FailingStream([chunk("Partial")], error)))
+    with pytest.raises(LLMError, match="Connection error") as info:
+        provider.stream(MESSAGES, on_delta=pieces.append)
+    assert pieces == ["Partial"]
+    assert not isinstance(info.value, LLMAuthError)
+    assert info.value.__cause__ is error
+
+
+@pytest.mark.parametrize(
+    ("status", "cls"),
+    [(401, openai.AuthenticationError), (403, openai.PermissionDeniedError)],
+)
+def test_stream_rejected_key_raises_auth_error(
+    status: int, cls: type[openai.APIStatusError]
+) -> None:
+    error = cls("rejected", response=httpx2.Response(status, request=REQUEST), body=None)
+    with pytest.raises(LLMAuthError):
+        make_provider(FakeClient(error=error)).stream(MESSAGES, on_delta=lambda piece: None)
+
+
+def test_stream_rate_limit_raises_llm_error() -> None:
+    error = openai.RateLimitError(
+        "slow down", response=httpx2.Response(429, request=REQUEST), body=None
+    )
+    with pytest.raises(LLMError, match="slow down"):
+        make_provider(FakeClient(error=error)).stream(MESSAGES, on_delta=lambda piece: None)

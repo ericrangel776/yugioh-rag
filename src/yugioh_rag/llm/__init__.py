@@ -14,6 +14,7 @@ from yugioh_rag.llm.base import (
     LLMError,
     LLMProvider,
     Message,
+    StreamingProvider,
 )
 
 __all__ = [
@@ -24,6 +25,7 @@ __all__ = [
     "LLMError",
     "LLMProvider",
     "Message",
+    "StreamingProvider",
     "make_provider",
 ]
 

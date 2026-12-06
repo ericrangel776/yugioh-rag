@@ -2,7 +2,7 @@
 
 import re
 import subprocess
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -334,3 +334,73 @@ def test_cli_web_runs_headless_so_it_never_waits_for_the_email_prompt(
     assert cli.main(["web"]) == 0
     command = calls[0]
     assert command[command.index("--server.headless") + 1] == "true"
+
+
+class StreamingFake(FakeProvider):
+    """Streams its reply in pieces; `fail_after` raises LLMError after that many pieces."""
+
+    def __init__(self, reply: str = "No, you cannot attack [1].", fail_after: int | None = None):
+        super().__init__(reply)
+        self.fail_after = fail_after
+        self.streamed = 0
+
+    def stream(
+        self,
+        messages: Sequence[Message],
+        *,
+        on_delta: Callable[[str], None],
+        max_tokens: int = 1024,
+    ) -> Completion:
+        self.streamed += 1
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        text = self.reply
+        for i, piece in enumerate(text.split(" ")):
+            if self.fail_after is not None and i == self.fail_after:
+                raise LLMError("stream dropped")
+            on_delta(piece if i == 0 else " " + piece)
+        return Completion(text, self.model, 10, 5)
+
+
+def test_streamed_answer_renders_partials_with_chips_then_the_final_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rendered: list[tuple[str, int]] = []
+    real = web.answer_html
+
+    def spy(text: str, hits: Sequence[Hit]) -> str:
+        rendered.append((text, len(hits)))
+        return real(text, hits)
+
+    monkeypatch.setattr(web, "answer_html", spy)
+    provider = StreamingFake()
+    services = make_services(provider=provider)
+    app = ask(start(monkeypatch, services), "Can I attack on my first turn?")
+    assert provider.streamed == 1 and provider.calls == 0
+    partials = [text for text, n_hits in rendered if n_hits == 2]
+    assert partials[:2] == ["No,", "No, you"]  # each delta re-rendered, with the hits
+    assert ANSWER_HTML in texts(app)
+    assert '<span class="yr-verdict yr-no">NO</span>' in texts(app)
+    assert app.expander[0].label == "Sources (2)"
+    assert services.limiter.remaining_today() == 99
+
+
+def test_stream_failing_midway_shows_unavailable_and_refunds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    services = make_services(provider=StreamingFake(fail_after=2))
+    app = ask(start(monkeypatch, services), "Can I attack?")
+    shown = texts(app)
+    assert "language model is unavailable" in shown
+    assert "No, you" not in shown  # the partial text was replaced, not kept
+    assert app.expander[-1].label == "Sources (2)"
+    assert services.limiter.remaining_today() == 100
+
+
+def test_stream_with_empty_text_shows_unavailable_and_refunds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    services = make_services(provider=StreamingFake(LLMError("empty response")))
+    app = ask(start(monkeypatch, services), "Can I attack?")
+    assert "language model is unavailable" in texts(app)
+    assert services.limiter.remaining_today() == 100

@@ -1,5 +1,5 @@
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
@@ -223,3 +223,69 @@ def test_llm_error_propagates() -> None:
     provider = FakeProvider(error=LLMError("timeout"))
     with pytest.raises(LLMError, match="timeout"):
         Answerer(FakeSearcher(HITS), provider).answer("q")
+
+
+# --- streaming ---
+
+
+class StreamingFake(FakeProvider):
+    """A FakeProvider that can also stream its text in two pieces."""
+
+    def __init__(self, text: str = "Yes [1].") -> None:
+        super().__init__(text)
+        self.streamed: list[int] = []
+
+    def stream(
+        self,
+        messages: Sequence[Message],
+        *,
+        on_delta: Callable[[str], None],
+        max_tokens: int = 1024,
+    ) -> Completion:
+        self.streamed.append(max_tokens)
+        half = len(self.text) // 2
+        on_delta(self.text[:half])
+        on_delta(self.text[half:])
+        return Completion(self.text, "fake-model", 10, 5)
+
+
+def test_answer_streams_with_on_delta_and_a_streaming_provider() -> None:
+    provider = StreamingFake("Yes [2].")
+    pieces: list[str] = []
+    answer = Answerer(FakeSearcher(HITS), provider, max_tokens=600).answer(
+        "Q?", on_delta=pieces.append
+    )
+    assert "".join(pieces) == "Yes [2]."
+    assert provider.streamed == [600]
+    assert provider.calls == []  # complete was not used
+    assert answer.cited == [2]
+
+
+def test_answer_without_on_delta_uses_complete_even_when_streaming_is_possible() -> None:
+    provider = StreamingFake()
+    Answerer(FakeSearcher(HITS), provider).answer("Q?")
+    assert provider.streamed == []
+    assert len(provider.calls) == 1
+
+
+def test_answer_with_on_delta_falls_back_to_complete_without_stream() -> None:
+    provider = FakeProvider("Yes [1].")
+    pieces: list[str] = []
+    answer = Answerer(FakeSearcher(HITS), provider).answer("Q?", on_delta=pieces.append)
+    assert pieces == []
+    assert answer.text == "Yes [1]."
+
+
+def test_on_sources_gets_the_hits_before_the_llm_call() -> None:
+    provider = FakeProvider()
+    seen: list[tuple[int, int]] = []
+    Answerer(FakeSearcher(HITS), provider).answer(
+        "Q?", on_sources=lambda hits: seen.append((len(hits), len(provider.calls)))
+    )
+    assert seen == [(2, 0)]
+
+
+def test_on_sources_is_not_called_when_nothing_is_found() -> None:
+    seen: list[list[Hit]] = []
+    Answerer(FakeSearcher([]), FakeProvider()).answer("Q?", on_sources=seen.append)
+    assert seen == []

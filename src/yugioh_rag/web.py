@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import httpx
 import streamlit as st
+from streamlit.delta_generator import DeltaGenerator
 
 from yugioh_rag.answer import Answerer, Searcher
 from yugioh_rag.config import load_settings
@@ -36,7 +37,7 @@ from yugioh_rag.llm import LLMConfigError, LLMError, LLMProvider, make_provider
 from yugioh_rag.remote_index import IndexDownloadError, ensure_index
 from yugioh_rag.retrieval.embed import EmbedderError, FastEmbedder
 from yugioh_rag.retrieval.index import IndexNotFoundError
-from yugioh_rag.retrieval.search import IndexMismatchError, IndexReadError, Retriever
+from yugioh_rag.retrieval.search import Hit, IndexMismatchError, IndexReadError, Retriever
 
 logger = logging.getLogger(__name__)
 
@@ -208,8 +209,15 @@ def _sources_reply(services: Services, question: str, note: str) -> dict[str, st
     return _message("assistant", note, plain_html(note), sources_html(hits), len(hits))
 
 
-def respond(services: Services, question: str) -> dict[str, str]:
-    """The assistant message for one question: text, sources HTML and a source count."""
+def respond(
+    services: Services, question: str, on_partial: Callable[[str], None] | None = None
+) -> dict[str, str]:
+    """The assistant message for one question: text, sources HTML and a source count.
+
+    With `on_partial`, the answer streams: `on_partial` gets the answer-so-far as safe HTML
+    (with citation chips) after each piece. The returned message replaces it at the end; on an
+    LLM error the partial text is dropped.
+    """
     problem = validate_question(question)
     if problem:
         return _message("assistant", problem, plain_html(problem))
@@ -224,8 +232,21 @@ def respond(services: Services, question: str) -> dict[str, str]:
     if not isinstance(conversation, Conversation):
         conversation = Conversation(services.answerer, services.provider)
         st.session_state["conversation"] = conversation
+    hits: list[Hit] = []
+    pieces: list[str] = []
+
+    def keep_hits(found: list[Hit]) -> None:
+        hits[:] = found
+
+    def on_delta(piece: str) -> None:
+        pieces.append(piece)
+        if on_partial is not None:
+            on_partial(answer_html("".join(pieces), hits))
+
     try:
-        turn = conversation.ask(question)
+        turn = conversation.ask(
+            question, on_delta=on_delta if on_partial else None, on_sources=keep_hits
+        )
     except LLMError:
         logger.exception("LLM call failed")
         services.limiter.refund(client)
@@ -249,12 +270,31 @@ def respond(services: Services, question: str) -> dict[str, str]:
     )
 
 
+def _body(message: dict[str, str], slot: DeltaGenerator) -> None:
+    """A message's text into `slot`, then its sources expander (if any) below it."""
+    slot.markdown(message["html"], unsafe_allow_html=True)
+    if message.get("sources"):
+        with st.expander(f"Sources ({message['n']})"):
+            st.markdown(message["sources"], unsafe_allow_html=True)
+
+
 def _show(message: dict[str, str]) -> None:
     with st.chat_message(message["role"], avatar=AVATARS.get(message["role"])):
-        st.markdown(message["html"], unsafe_allow_html=True)
-        if message.get("sources"):
-            with st.expander(f"Sources ({message['n']})"):
-                st.markdown(message["sources"], unsafe_allow_html=True)
+        _body(message, st.empty())
+
+
+def _reply(services: Services, question: str) -> dict[str, str]:
+    """Answer inside an assistant bubble, re-rendering the streamed text as it arrives."""
+    with st.chat_message("assistant", avatar=AVATARS["assistant"]):
+        slot = st.empty()
+        slot.markdown('<p class="yr-note">Searching the rules…</p>', unsafe_allow_html=True)
+
+        def show_partial(partial: str) -> None:
+            slot.markdown(partial, unsafe_allow_html=True)
+
+        reply = respond(services, question, show_partial)
+        _body(reply, slot)
+    return reply
 
 
 def _sidebar(services: Services) -> None:
@@ -321,10 +361,7 @@ def main() -> None:
     user_message = _message("user", question, plain_html(question))
     messages.append(user_message)
     _show(user_message)
-    with st.spinner("Searching the rules…"):
-        reply = respond(services, question)
-    messages.append(reply)
-    _show(reply)
+    messages.append(_reply(services, question))
     if pending is not None:
         st.rerun()  # redraw without the example buttons
 

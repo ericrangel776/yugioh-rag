@@ -261,3 +261,8 @@ class StreamingProvider(LLMProvider, Protocol):
   Blossom question: 5 `<details>`, 5 previews, toggling works), so no fallback was needed. The
   preview text (`#B9B4AC`) sits on the page background: 9.17. Streamlit's `p` font size beat
   `.yr-preview`, so the selector is `.yr-src p.yr-preview`.
+- **Deviation (step 7)**: the hits are retrieved inside `Answerer.answer`, so `web.respond` could
+  not see them while streaming. `Answerer.answer` and `Conversation.ask` gained one more optional
+  hook, `on_sources(hits)`, called right after the search and before the LLM call (still one
+  search). The web placeholder uses it to render chips in partial answers. The spinner became a
+  "Searching the rules…" note in the placeholder, which the first delta replaces.

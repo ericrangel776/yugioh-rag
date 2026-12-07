@@ -227,3 +227,58 @@ Measured 2026-12-04 at `a22761d` (main after step 2, default settings). Runs:
   `uv run yugioh-rag eval --followups --out eval/runs/r3-<step>-followups-N.json` twice (spec 4).
 - Lockbox-3 sealing: `git log --oneline -- eval/lockbox_3_sealed.txt` lists a commit before the
   first spec-1 commit.
+
+## Specs run and the stop (2026-12-06)
+- **Spec 1, rulebook cutoff** (`rulebook-cutoff.md`): gate passed, kept. A3 after it: every
+  target met except verdict, 43/49 in both runs (target ≥ 44/49).
+- **Spec 3, everyday words in the answer prompt** (`everyday-words.md`): gate missed with both
+  wordings, reverted. D3 gate miss #1.
+- **Spec 2, beginner ranking:** not written. A read-only check on the real index found it can't
+  reach A3: Book of Moon (`lb2-beginner-flip-hidden-strength`, the one verdict question it
+  covers) isn't in the card_rulings top 60, and is #19 even with the question in game terms;
+  `beginner-no-cards-left` is rulebook #19 at 0.307. Only `lockbox-beginner-starting-hand`
+  (rulebook #8) was reachable, with rulebook k 5 -> 8, and it has no verdict.
+- **Spec 4** (follow-up rewrite) only touches B3, so it can't reach A3 either.
+- **The user decided to stop here and go to C3.** No D3 condition was strictly met (one miss, 2 of
+  4 specs), but no in-scope lever was left that could reach A3. **A3 is not met: verdict 43/49,
+  one short.** B3 holds.
+
+## C3 labeling (`eval/lockbox-3.jsonl`, frozen before its run)
+The sealed file (`c7afb82`, committed before spec 1's first commit `6571b5f`) was opened for the
+first time after the stop. The user had asked Claude for a prompt to draft it with another LLM, so
+the questions and sealed answers may be LLM-drafted. That is why labels and verdicts come only
+from grepping `data/processed/chunks.jsonl`, with no retrieval run, and a sealed answer that the
+data doesn't support is dropped. Questions are copied exactly (checked by script). **21 of 25
+kept:** 7 beginner, 6 ruling, 4 ruling+rule, 4 other; 17 with a verdict (9 yes, 8 no).
+
+Dropped, because the answer isn't in the data:
+| sealed question | reason |
+|---|---|
+| ruling: Imperm on a monster that Book of Moon flips face-down | no Infinite Impermanence ruling with a face-down target; other cards' rulings go both ways (Amazoness Call applies, Armillyre doesn't) |
+| ruling+rule: Dupe Frog used as Link Material | no ruling on Dupe Frog, or on any "When ... you can" effect of Link Material. The sealed answer (misses the timing) is doubtful too; round 2 dropped Peten for the same reason |
+| other: Fusion Monster sent from the Extra Deck to the GY, then revived | the "properly Summoned first" rule appears only for Synchro Monsters, in unrelated cards' rulings (Blue-Eyes White Dragon's Malefic note, Blackwing - Gram); nothing for Fusion Monsters |
+| other: Tokens as Synchro Material | not stated anywhere; only cards whose Tokens "cannot be used as Synchro Material" (the rulebook says Tokens can be Link Material) |
+
+Labeling notes:
+- **PARTIAL:** `lb3-main-phase-2-no-battle`. The Main Phase 2 section says "If you conducted your
+  Battle Phase, your turn moves to Main Phase 2 afterwards", but not outright that skipping the
+  Battle Phase skips it. Results are reported with and without it.
+- **From card text alone:** `lb3-kashtira-fenrir-self` (no ruling; the search has no "except
+  Kashtira Fenrir" clause).
+- **Rule plus a ruling on another card:** `lb3-skill-drain-pankratops` (Skill Drain's Exiled
+  Force ruling plus Pankratops tributing itself), `lb3-veiler-called-by-chain` (Called by the
+  Grave's Maxx "C" ruling plus reverse chain resolution).
+- **Different reason, same answer:** `lb3-triple-tactics-talent-choose`. The sealed answer says
+  "does not say target"; the data's reason is the Glossary's semi-colon rule.
+- **No verdict** (not yes/no questions): equal ATK, empty deck, Triple Tactics Talent, deck sizes.
+- Nicknames in questions: mst, Ash, imperm (dropped), Called by, Veiler, S:P.
+
+**Overfit thresholds, fixed before the run** (pooled dev after spec 1: hit 57/60 = 0.95, verdict
+43/49 = 0.88): the README says the tuning overfit if lockbox-3's hit rate is below **0.80** or
+its verdict accuracy is below **0.73**. Caveats: with 21 questions one question moves the hit rate
+by about 0.05, and with 17 verdicts one moves verdict accuracy by about 0.06.
+
+**The run** (once, at spec 1's code): retrieval, then two `--answers` runs:
+`uv run yugioh-rag eval --questions eval/lockbox-3.jsonl --out eval/runs/r3-c3-lockbox-3.json`,
+`... --answers --out eval/runs/r3-c3-lockbox-3-answers-{1,2}.json`. Results are reported as they
+come out, with and without the PARTIAL question, and by category.

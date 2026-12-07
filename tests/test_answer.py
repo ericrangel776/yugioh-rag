@@ -100,7 +100,7 @@ def test_system_prompt_puts_the_general_rule_before_exceptions() -> None:
     assert "For other questions, give the direct answer first" in SYSTEM_PROMPT
 
 
-EVERYDAY_WORDS = "Questions may use everyday words instead of game terms"
+EVERYDAY_WORDS = "Before saying the sources do not cover a question, restate it in game terms"
 
 
 def test_system_prompt_maps_everyday_words_before_the_coverage_check() -> None:
@@ -121,7 +121,7 @@ def test_everyday_words_sentence_avoids_the_target_questions_words() -> None:
 
 # SHA-256 of SYSTEM_PROMPT as of docs/specs/everyday-words.md: `ask`, `chat`, `eval` and the
 # demo (which appends its guard) must all send exactly this.
-SYSTEM_PROMPT_SHA256 = "52a23e1b699522bc70e7c9570d8f3a6e70a62c16fab435099f3fef0ff4d1b0d9"
+SYSTEM_PROMPT_SHA256 = "a3a663ea2de4209a17424a43741fa4b115544109b1ad0c8e12b6618217f8723a"
 
 
 def test_shared_system_prompt_is_unchanged() -> None:

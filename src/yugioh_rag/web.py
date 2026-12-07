@@ -56,7 +56,7 @@ EXAMPLES = (
     "Can the player who goes first attack on their first turn?",
     "Can Ash Blossom & Joyous Spring be activated during the Damage Step?",
     "Can Monster Tokens be used as Xyz Material?",
-    "In what order do the effects in a Chain resolve?",
+    "What happens if both players reach 0 LP at the same time?",
 )
 
 AVATARS = {"user": ":material/link:", "assistant": ":material/gavel:"}

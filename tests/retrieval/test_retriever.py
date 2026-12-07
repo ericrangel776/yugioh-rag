@@ -3,10 +3,11 @@ from pathlib import Path
 import pytest
 
 from tests.retrieval.conftest import FakeEmbedder
-from yugioh_rag.ingestion.models import SOURCES, Chunk
+from yugioh_rag.ingestion.models import SOURCES, Chunk, Source
 from yugioh_rag.retrieval.index import COLLECTION, IndexNotFoundError, build_index, open_client
 from yugioh_rag.retrieval.search import (
     DEFAULT_PER_SOURCE,
+    TOP_RULEBOOK_MARGIN,
     Hit,
     IndexMismatchError,
     IndexReadError,
@@ -250,6 +251,72 @@ def test_non_positive_max_distance_raises(
 ) -> None:
     with pytest.raises(ValueError, match="max_distance"):
         Retriever(index_dir, embedder, max_distance=value)
+
+
+# --- top rulebook margin (docs/specs/rulebook-cutoff.md) ---
+
+
+def _uncut(index_dir: Path, embedder: FakeEmbedder, query: str, source: Source) -> list[Hit]:
+    """Hits for one source with no cutoff, in the order `search` ranks them."""
+    full = Retriever(index_dir, embedder, max_distance=None)
+    return full.search(query, per_source=5, sources=[source])
+
+
+def _rulebook_ids(retriever: Retriever, query: str) -> list[str]:
+    return [h.chunk.id for h in retriever.search(query, per_source=5, sources=["rulebook"])]
+
+
+def test_top_rulebook_margin_default_constant() -> None:
+    assert TOP_RULEBOOK_MARGIN == 0.025
+
+
+def test_top_rulebook_hit_within_margin_is_kept(index_dir: Path, embedder: FakeEmbedder) -> None:
+    top = _uncut(index_dir, embedder, "Chain Link effect", "rulebook")[0]
+    assert top.distance is not None
+    cut = Retriever(index_dir, embedder, max_distance=top.distance - 0.01, top_rulebook_margin=0.02)
+    assert _rulebook_ids(cut, "Chain Link effect") == [top.chunk.id]
+
+
+def test_top_rulebook_hit_past_margin_is_dropped(index_dir: Path, embedder: FakeEmbedder) -> None:
+    top = _uncut(index_dir, embedder, "Chain Link effect", "rulebook")[0]
+    assert top.distance is not None
+    cut = Retriever(index_dir, embedder, max_distance=top.distance - 0.03, top_rulebook_margin=0.02)
+    assert _rulebook_ids(cut, "Chain Link effect") == []
+
+
+def test_only_the_top_rulebook_hit_gets_the_margin(index_dir: Path, embedder: FakeEmbedder) -> None:
+    # rb-chain ranks first but is farther than rb-fusion (third): only rb-chain gets the margin.
+    query = "draw cards chain damage"
+    hits = _uncut(index_dir, embedder, query, "rulebook")
+    by_id = {h.chunk.id: h.distance for h in hits}
+    top, lower = by_id["rb-chain"], by_id["rb-fusion"]
+    assert hits[0].chunk.id == "rb-chain" and top is not None and lower is not None
+    assert lower < top
+    cutoff = (lower + top) / 2 - 0.02  # both past the cutoff, both within cutoff + margin
+    cut = Retriever(index_dir, embedder, max_distance=cutoff, top_rulebook_margin=top - cutoff)
+    assert _rulebook_ids(cut, query) == ["rb-chain"]
+
+
+def test_card_hits_get_no_margin(index_dir: Path, embedder: FakeEmbedder) -> None:
+    top = _uncut(index_dir, embedder, CUTOFF_QUERY, "card_text")[0]
+    assert top.distance is not None
+    cut = Retriever(index_dir, embedder, max_distance=top.distance - 0.01, top_rulebook_margin=0.5)
+    assert cut.search(CUTOFF_QUERY, per_source=5, sources=["card_text"]) == []
+
+
+def test_zero_margin_is_the_plain_cutoff(index_dir: Path, embedder: FakeEmbedder) -> None:
+    top = _uncut(index_dir, embedder, "Chain Link effect", "rulebook")[0]
+    assert top.distance is not None
+    cut = Retriever(index_dir, embedder, max_distance=top.distance - 0.01, top_rulebook_margin=0)
+    assert _rulebook_ids(cut, "Chain Link effect") == []
+
+
+@pytest.mark.parametrize("value", [-0.01, float("nan")])
+def test_negative_top_rulebook_margin_raises(
+    index_dir: Path, embedder: FakeEmbedder, value: float
+) -> None:
+    with pytest.raises(ValueError, match="top_rulebook_margin"):
+        Retriever(index_dir, embedder, top_rulebook_margin=value)
 
 
 def test_chunk_missing_from_index_raises_index_read_error(

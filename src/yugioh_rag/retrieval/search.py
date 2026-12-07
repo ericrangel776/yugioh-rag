@@ -32,6 +32,11 @@ if sorted(MERGE_ORDER) != sorted(SOURCES):
     raise RuntimeError("MERGE_ORDER must list every source exactly once")
 _MERGE_RANK = {source: i for i, source in enumerate(MERGE_ORDER)}
 
+# The top rulebook hit may be this much farther than the cutoff: it brings back sections that
+# rank first but sit just past 0.30, without letting off-topic questions through; see
+# docs/specs/rulebook-cutoff.md.
+TOP_RULEBOOK_MARGIN = 0.025
+
 # Small built-in list: common English function words that carry no rules meaning.
 # Kept short on purpose; words like "not", "if", "when", "can" matter in rulings.
 STOPWORDS = frozenset(
@@ -105,11 +110,14 @@ class Retriever:
         candidates: int = 50,
         max_distance: float | None = None,
         name_match: bool = False,
+        top_rulebook_margin: float = TOP_RULEBOOK_MARGIN,
     ) -> None:
         if candidates < 1:
             raise ValueError("candidates must be at least 1")
         if max_distance is not None and not max_distance > 0:  # also rejects NaN
             raise ValueError("max_distance must be > 0 or None")
+        if not top_rulebook_margin >= 0:  # also rejects NaN
+            raise ValueError("top_rulebook_margin must be >= 0")
         model, chunks = load_indexed_chunks(index_dir)
         if model != embedder.model_name:
             raise IndexMismatchError(
@@ -119,6 +127,7 @@ class Retriever:
         self._embedder = embedder
         self._candidates = candidates
         self._max_distance = max_distance
+        self._top_rulebook_margin = top_rulebook_margin
         self._collection = open_client(index_dir).get_collection(
             COLLECTION, embedding_function=None
         )
@@ -154,7 +163,10 @@ class Retriever:
 
     @property
     def max_distance(self) -> float | None:
-        """Hits farther than this cosine distance are dropped; None = no cutoff."""
+        """Hits farther than this cosine distance are dropped; None = no cutoff.
+
+        The top rulebook hit gets `top_rulebook_margin` more (TOP_RULEBOOK_MARGIN by default).
+        """
         return self._max_distance
 
     @property
@@ -284,6 +296,13 @@ class Retriever:
                 )
             limit = self._max_distance
             is_named = bool(named)
+            # Named cards skip the cutoff; no backfill from lower ranks.
+            if not is_named and limit is not None:
+                # The top rulebook hit gets a small margin (docs/specs/rulebook-cutoff.md).
+                margin = self._top_rulebook_margin if source == "rulebook" else 0.0
+                top = [
+                    i for n, i in enumerate(top) if distance[i] <= limit + (margin if n == 0 else 0)
+                ]
             hits.extend(
                 Hit(
                     self._by_id[i],
@@ -294,8 +313,6 @@ class Retriever:
                     name_match=is_named,
                 )
                 for i in top
-                # Named cards skip the cutoff; no backfill from lower ranks.
-                if is_named or limit is None or distance[i] <= limit
             )
         hits.sort(
             key=lambda h: (not h.name_match, _MERGE_RANK[h.chunk.source], -h.score, h.chunk.id)

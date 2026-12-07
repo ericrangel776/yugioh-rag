@@ -104,6 +104,9 @@ flowchart LR
 - **Card-name matching.** If the question names a card exactly, that card's chunks replace the
   other card results and skip the distance cutoff. Which of its chunks to keep is decided by
   ranking only within that card.
+- **Distance cutoff.** Hits farther than cosine distance 0.30 from the question are dropped,
+  which keeps unrelated sections out of the prompt. The top rulebook hit may be up to 0.325
+  away, because the right section sometimes ranks first but sits just past 0.30.
 - **Grounded answers.** The prompt numbers each source. A yes/no question gets an answer that opens
   with Yes or No, and sources are cited as `[n]`. Citations are parsed and checked against the source list.
 - **Swappable LLM.** Every call goes through the `LLMProvider` interface. DeepSeek is the current

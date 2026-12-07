@@ -124,7 +124,24 @@ Cloud secret is not exported to `os.environ` (one forum report says this happens
 - `deploy/streamlit/streamlit_app.py`: adds `<repo>/src` to `sys.path`, then
   `from yugioh_rag.web import main; main()`.
 
-### Theme: "Duel table" (dark), chosen 2026-12-04
+### Theme: "Chain Resolution", chosen 2026-12-06 (replaces "Duel table" below)
+- Concept: the conversation is a chain. Each question is "Chain link NN" with a red diamond node
+  on a vertical spine; each answer is "Resolution NN" in a cut-corner panel with a large
+  RULING YES/NO stamp. Daily questions left show as a life-point style counter (`0187`) in the
+  masthead. Original shapes and type only: still no Konami logo, card art, card fonts or frames.
+- Tokens (in `src/yugioh_rag/web.css` as CSS variables): ink `#0B0C0F`, panel `#13151A`, bone
+  `#EDE7DC` (text, YES, rulebook), muted `#928D86`, one accent red `#EF4135` (chain links, NO,
+  rulings). Card sources are outlined bone. Type: Big Shoulders Display (titles, verdicts,
+  counter), IBM Plex Sans (body), IBM Plex Mono (labels), all OFL, loaded through
+  `.streamlit/config.toml`. Every text pair passes WCAG AA (lowest: red on panel, 4.76:1).
+- Shape: top-left and bottom-right corners cut (`clip-path`), square elsewhere.
+- **Changed decision:** the CSS now targets Streamlit's `data-testid` attributes (chat message,
+  avatar, expander, chat input, sidebar) to draw the spine and panels. These can change between
+  Streamlit versions; the version is pinned by `uv.lock` and `deploy/streamlit/requirements.txt`,
+  and if a selector stops matching the page falls back to plain Streamlit styling, not a broken
+  layout. Recheck the page in a browser after any Streamlit upgrade.
+
+### Theme: "Duel table" (dark), chosen 2026-12-04 (superseded)
 - `.streamlit/config.toml` at the repo root (Community Cloud and `streamlit run` from the repo
   root both read it) holds the `[theme]` settings:
   - `base = "dark"`, `backgroundColor = "#0E1117"`, `secondaryBackgroundColor = "#1A1F2E"`,

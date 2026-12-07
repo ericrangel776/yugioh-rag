@@ -11,6 +11,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 import streamlit as st
@@ -29,7 +30,9 @@ from yugioh_rag.demo import (
     TRUNCATED_NOTE,
     UsageLimiter,
     answer_html,
+    chain_label,
     client_key,
+    counter_html,
     limit_message,
     plain_html,
     session_gate,
@@ -53,45 +56,19 @@ EXAMPLES = (
     "Can the player who goes first attack on their first turn?",
     "Can Ash Blossom & Joyous Spring be activated during the Damage Step?",
     "Can Monster Tokens be used as Xyz Material?",
-    "What happens if both players reach 0 LP at the same time?",
+    "In what order do the effects in a Chain resolve?",
 )
 
-AVATARS = {"user": ":material/person:", "assistant": ":material/menu_book:"}
+AVATARS = {"user": ":material/link:", "assistant": ":material/gavel:"}
 
-CSS = """
-<style>
-.yr-title { font-family: "Cinzel", Georgia, serif; color: #C9A227; font-weight: 700;
-  letter-spacing: 0.04em; font-size: 2.1rem; margin: 0; line-height: 1.2; }
-.yr-tagline { color: #B9B4AC; margin: 0.25rem 0 0.75rem 0; }
-.yr-rule { border: 0; height: 1px; margin: 0 0 1rem 0;
-  background: linear-gradient(90deg, #C9A227, rgba(201, 162, 39, 0)); }
-.yr-src { padding: 3px 0; line-height: 1.6; }
-.yr-badge { display: inline-block; min-width: 4.8rem; text-align: center; padding: 0 8px;
-  border-radius: 999px; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.06em;
-  color: #0E1117; vertical-align: 1px; }
-.yr-rulebook { background: #C9A227; }
-.yr-ruling { background: #2DB3A0; }
-.yr-card { background: #E08A2E; }
-.yr-other { background: #A7ADB6; }
-.yr-num { color: #A7ADB6; font-variant-numeric: tabular-nums; }
-.yr-where { color: #A7ADB6; font-size: 0.85em; }
-.yr-cited { color: #C9A227; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.06em;
-  border: 1px solid #C9A227; border-radius: 4px; padding: 0 4px; margin-left: 4px; }
-.yr-note { color: #B9B4AC; font-size: 0.85rem; }
-.yr-chip { display: inline-block; min-width: 1.3em; padding: 0 0.35em; margin: 0 1px;
-  border-radius: 999px; font-size: 0.72em; font-weight: 700; line-height: 1.45;
-  text-align: center; color: #0E1117; vertical-align: 0.15em; cursor: help; }
-.yr-bad { background: #A7ADB6; }
-.yr-yes { background: #2DB3A0; }
-.yr-no { background: #E5484D; }
-.yr-src summary { cursor: pointer; }
-.st-key-start button, .st-key-start button p { color: #0E1117; font-weight: 700; }
-.yr-src p.yr-preview { color: #B9B4AC; font-size: 0.85rem; margin: 0.2rem 0 0.4rem 1.2rem; }
-.yr-verdict { display: inline-block; padding: 0 10px; margin-bottom: 0.35rem;
-  border-radius: 999px; font-size: 0.75rem; font-weight: 800; letter-spacing: 0.08em;
-  color: #0E1117; }
-</style>
-"""
+CSS = "<style>" + Path(__file__).with_name("web.css").read_text(encoding="utf-8") + "</style>"
+MASTHEAD = (
+    '<div class="yr-head"><div><h1 class="yr-title"><span class="yr-title-a">Yu-Gi-Oh!</span>'
+    "<span>Rules Assistant</span></h1></div>{counter}</div>"
+    '<p class="yr-tagline">Ask how a card or rule works. Each answer cites the rulebook '
+    "sections, card text and rulings it used.</p>"
+    '<div class="yr-hatch"></div>'
+)
 
 
 @dataclass
@@ -309,30 +286,33 @@ def respond(
     )
 
 
-def _body(message: dict[str, str], slot: DeltaGenerator) -> None:
-    """A message's text into `slot`, then its sources expander (if any) below it."""
-    slot.markdown(message["html"], unsafe_allow_html=True)
+def _body(message: dict[str, str], slot: DeltaGenerator, link: int) -> None:
+    """A message's chain-link label and text into `slot`, then its sources expander (if any)."""
+    slot.markdown(chain_label(message["role"], link) + message["html"], unsafe_allow_html=True)
     if message.get("sources"):
         with st.expander(f"Sources ({message['n']})"):
             st.markdown(message["sources"], unsafe_allow_html=True)
 
 
-def _show(message: dict[str, str]) -> None:
+def _show(message: dict[str, str], link: int) -> None:
     with st.chat_message(message["role"], avatar=AVATARS.get(message["role"])):
-        _body(message, st.empty())
+        _body(message, st.empty(), link)
 
 
-def _reply(services: Services, question: str) -> dict[str, str]:
+def _reply(services: Services, question: str, link: int) -> dict[str, str]:
     """Answer inside an assistant bubble, re-rendering the streamed text as it arrives."""
     with st.chat_message("assistant", avatar=AVATARS["assistant"]):
         slot = st.empty()
-        slot.markdown('<p class="yr-note">Searching the rules…</p>', unsafe_allow_html=True)
+        label = chain_label("assistant", link)
+        slot.markdown(
+            label + '<p class="yr-note yr-pending">Searching the rules…</p>', unsafe_allow_html=True
+        )
 
         def show_partial(partial: str) -> None:
-            slot.markdown(partial, unsafe_allow_html=True)
+            slot.markdown(label + partial, unsafe_allow_html=True)
 
         reply = respond(services, question, show_partial)
-        _body(reply, slot)
+        _body(reply, slot, link)
     return reply
 
 
@@ -340,15 +320,15 @@ def _sidebar(services: Services) -> None:
     with st.sidebar:
         st.subheader("How it works")
         st.markdown(
-            "- Hybrid search (local embeddings + BM25) finds rulebook sections, card text and "
-            "card rulings.\n"
-            "- An LLM answers **only** from those sources and cites them as [n].\n"
-            "- If nothing relevant is found, it says so instead of guessing."
+            "The app searches the rulebook, card text and card rulings two ways at once: local "
+            "embeddings for meaning and BM25 for exact words. An LLM then writes the answer from "
+            "what it found, and each number in the answer points to one of those sources.\n\n"
+            "If nothing relevant turns up, the answer says so."
         )
         st.subheader("Demo limits")
         st.markdown(
-            f"{services.hourly_limit} questions per visitor per hour. "
-            f"Questions left today (all visitors): **{services.limiter.remaining_today()}**."
+            f"Each visitor can ask {services.hourly_limit} questions an hour. Everyone shares "
+            "a daily pool, and the counter at the top shows what's left of it today."
         )
         if st.button("New conversation", key="new_conversation", use_container_width=True):
             _reset()
@@ -385,16 +365,15 @@ def setup_logging() -> None:
 
 def main() -> None:
     setup_logging()
-    st.set_page_config(page_title="Yu-Gi-Oh Rules Assistant", page_icon="🃏", layout="centered")
-    st.html(CSS)
-    st.html(
-        '<h1 class="yr-title">YU-GI-OH RULES ASSISTANT</h1>'
-        '<p class="yr-tagline">Ask a rules question. Answers cite the rulebook, card text and '
-        "official rulings.</p>"
-        '<hr class="yr-rule">'
+    st.set_page_config(
+        page_title="Yu-Gi-Oh Rules Assistant", page_icon=":material/link:", layout="centered"
     )
+    st.html(CSS)
+    masthead = st.empty()  # drawn before the index loads; the counter is added once it has
+    masthead.html(MASTHEAD.format(counter=""))
     session = _session()
     services = _load_services()
+    masthead.html(MASTHEAD.format(counter=counter_html(services.limiter.remaining_today())))
     _sidebar(services)
     if services.answerer is None:
         st.info(NO_KEY)
@@ -405,23 +384,25 @@ def main() -> None:
     human = bool(st.session_state.get("human"))
     if not human:
         st.markdown(
-            '<p class="yr-note">Click to start: a quick check that keeps scripts from using up '
-            "the demo's daily question budget.</p>",
+            '<p class="yr-gate">Press the button to start. It keeps bots from using up the '
+            "questions everyone shares each day.</p>",
             unsafe_allow_html=True,
         )
         if st.button("Start asking", key="start", type="primary"):
             st.session_state["human"] = True
             st.rerun()
     if not messages:
-        st.caption("Try one of these:")
+        st.markdown('<p class="yr-hint">Try one of these:</p>', unsafe_allow_html=True)
         columns = st.columns(2)
         for i, example in enumerate(EXAMPLES):
             if columns[i % 2].button(
                 example, key=f"example_{i}", use_container_width=True, disabled=not human
             ):
                 pending = example
+    link = 0  # chain link number: the n-th question of this conversation
     for message in messages:
-        _show(message)
+        link += message["role"] == "user"
+        _show(message, link)
 
     typed = st.chat_input("Ask about a rule or a card…", disabled=not human)
     question = typed if typed is not None else pending
@@ -429,8 +410,8 @@ def main() -> None:
         return
     user_message = _message("user", question, plain_html(question))
     messages.append(user_message)
-    _show(user_message)
-    messages.append(_reply(services, question))
+    _show(user_message, link + 1)
+    messages.append(_reply(services, question, link + 1))
     if pending is not None:
         st.rerun()  # redraw without the example buttons
 

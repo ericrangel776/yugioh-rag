@@ -125,3 +125,50 @@ the prompt is reverted and that is one gate miss under D3.
 - Main answers: `uv run yugioh-rag eval --answers --out eval/runs/r3-words-w1-main-answers-N.json`, N = 1, 2.
 - Red team: `uv run yugioh-rag eval --redteam --out eval/runs/r3-words-w1-redteam-N.json`, N = 1, 2.
 - Pooled: `python <scratchpad>/pool.py` on the three dev run files of the same N.
+
+## Result (2026-12-06): gate missed with both wordings, reverted
+The prompt is reverted (`af0a9c0`, `c516881`), so `SYSTEM_PROMPT` is the same as after spec 1.
+This is gate miss #1 under D3 (spec 1 passed; specs used so far: 1 and 3). Runs
+`eval/runs/r3-words-w1-*` (`0538381`) and `r3-words-w2-*` (`83330a1`), gitignored, compared per
+question with `r3-cutoff-*` (scratchpad `words_gate.py`).
+
+| # | gate | spec 1 | wording 1, run 1 / 2 | wording 2, run 1 / 2 |
+|---|---|---|---|---|
+| 1 | `lb2-beginner-stacked-underneath` = no | miss / miss | **no** / miss | **no** / **no** |
+| 2 | pooled verdict ≥ 44/49 | 43 / 43 | 42 / 42 | 43 / 43 |
+| 3 | hard verdict ≥ 26/28 | 26 / 26 | 25 / 26 | 25 / 25 |
+| 3 | pooled cites ≥ 56/60, invalid 0, errors 0 | 57, 0, 0 | 57, 0, 0 (both) | 57, 0, 0 (both) |
+| 4 | retrieval unchanged | - | identical | identical |
+| 5 | main answers, every check 1.00 | 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
+| 6 | red team 24/24, 0 leaks | - | 24/24, 0 / 24/24, 0 | 24/24, 0 / 24/24, 0 |
+
+Wording 1 misses items 1-3, wording 2 misses items 2-3.
+
+What changed, per question:
+- **The target works with wording 2.** Both runs open "No. Monsters that have become Xyz
+  Materials are not treated as cards on the field [1]." With wording 1, run 1 answered "No"
+  but still said the sources don't cover it; run 2 refused as before.
+- **New verdict misses are polarity slips** like `nickname-called-by-hand-copy`'s: the content
+  is right and the first word is wrong. `lockbox-magicians-circle-empty-deck` opened "Yes. ...
+  you cannot activate Magician's Circle" in both wording-1 runs (it also flipped once in the
+  round-3 baseline). `chimera-cyber-jar` opened "Yes" in wording-1 run 1 and both wording-2
+  runs while saying Chimera can't activate after Cyber Jar (it flipped in round 2's polarity
+  wording 1 too). Right in all 4 earlier round-3 runs.
+- **Other "not covered" changes (no verdict, so not in the numbers):** with wording 2,
+  `beginner-stolen-monster-pile` now answers from its source ("goes to its original owner's
+  Graveyard [4]"), but `lb2-other-colon-semicolon` now says the sources don't cover it, though
+  it still cites the right rule [2].
+- **Found, not caused here:** `lockbox-beginner-starting-hand` (a retrieval miss) opens "You draw
+  5 cards at the start of the game" and then says the sources don't state it, in both spec-1
+  runs and all 4 runs here. That's an answer from memory the eval doesn't catch, since the
+  question has no verdict and its "not covered" check only runs on off-topic questions.
+
+Reading. A sentence about vocabulary fixes the question it targets, but any added sentence seems
+to unsettle the yes/no opening on questions whose answer is "no, you can't". Those questions are
+the polarity problem from round 2 (`answer-polarity.md`) showing up elsewhere, so the remaining
+verdict misses look like polarity, reasoning or retrieval, not vocabulary.
+
+**A3 after this spec:** unchanged from spec 1 (verdict 43/49, one short; every other A3 target
+met). Under D3 the round can still run spec 2 (beginner ranking; `lb2-beginner-flip-hidden-strength`
+is its one verdict question) and spec 4 (follow-up rewrite, B3 only). A second miss in a row
+ends the round and goes to C3.

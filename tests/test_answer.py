@@ -100,11 +100,28 @@ def test_system_prompt_puts_the_general_rule_before_exceptions() -> None:
     assert "For other questions, give the direct answer first" in SYSTEM_PROMPT
 
 
+EVERYDAY_WORDS = "Questions may use everyday words instead of game terms"
+
+
+def test_system_prompt_maps_everyday_words_before_the_coverage_check() -> None:
+    everyday = SYSTEM_PROMPT.index(EVERYDAY_WORDS)
+    assert SYSTEM_PROMPT.index("do not answer from memory") < everyday
+    assert everyday < SYSTEM_PROMPT.index("begin with Yes or No")
+
+
+def test_everyday_words_sentence_avoids_the_target_questions_words() -> None:
+    # Overfit guard from docs/specs/everyday-words.md.
+    start = SYSTEM_PROMPT.index(EVERYDAY_WORDS)
+    sentence = SYSTEM_PROMPT[start : SYSTEM_PROMPT.index(".", start)].lower()
+    for word in ("creature", "table", "stack", "black-bordered"):
+        assert word not in sentence
+
+
 # --- system prompt and answer cap ---
 
-# SHA-256 of SYSTEM_PROMPT before the demo prompt existed: `ask`, `chat`, `eval` and the round-3
-# baseline must keep sending exactly this.
-SYSTEM_PROMPT_SHA256 = "d5902a7b0be7a7a29acd8506fc45a4160f7a1ff97c0110c8e06630576a05654a"
+# SHA-256 of SYSTEM_PROMPT as of docs/specs/everyday-words.md: `ask`, `chat`, `eval` and the
+# demo (which appends its guard) must all send exactly this.
+SYSTEM_PROMPT_SHA256 = "52a23e1b699522bc70e7c9570d8f3a6e70a62c16fab435099f3fef0ff4d1b0d9"
 
 
 def test_shared_system_prompt_is_unchanged() -> None:

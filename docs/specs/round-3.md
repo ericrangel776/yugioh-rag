@@ -282,3 +282,54 @@ by about 0.05, and with 17 verdicts one moves verdict accuracy by about 0.06.
 `uv run yugioh-rag eval --questions eval/lockbox-3.jsonl --out eval/runs/r3-c3-lockbox-3.json`,
 `... --answers --out eval/runs/r3-c3-lockbox-3-answers-{1,2}.json`. Results are reported as they
 come out, with and without the PARTIAL question, and by category.
+
+## Result (2026-12-06)
+**Round 3 stopped one verdict short of A3; the blind lockbox-3 shows no overfit.**
+
+Dev data (pooled hard + lockbox + lockbox-2, 60 questions, both answer runs alike), before and
+after the kept change (spec 1, the top rulebook hit's 0.025 cutoff margin):
+| | hit | beginner hit | cites | verdict (of 49) | invalid |
+|---|---|---|---|---|---|
+| round-3 baseline | 54/60 | 8/14 | 54/60 | 41 / 40 | 0 |
+| after spec 1 | 57/60 | 11/14 | 57/60 | 43 / 43 | 0 |
+| A3 target | ≥ 56/60 | ≥ 11/14 | ≥ 54/60 | ≥ 44 | 0 |
+
+B3 holds: main set unchanged (hit 1.00, recall 0.98, MRR 0.90, evidence 13/13, `offtopic_hits`
+1.40, answers all 1.00), follow-up replay 13/13, retrieval under 1 s per question.
+
+**C3, lockbox-3 (run once at `c47cd65`, spec 1's code; the two answer runs are identical):**
+| | hit rate | cites a labeled source | verdict | invalid citations |
+|---|---|---|---|---|
+| pooled dev (tuned on) | 0.95 | 0.95 | 43/49 (0.88) | 0.00 |
+| lockbox-3, all 21 | **0.95** (20/21) | 0.95 | **15/17 (0.88)** | 0.00 |
+| lockbox-3, without the PARTIAL one | 0.95 (19/20) | 0.95 | 15/16 (0.94) | 0.00 |
+
+By category: beginner hit 7/7 and verdict 5/5, ruling 5/6 and 6/6, ruling+rule 4/4 and 2/3,
+other 4/4 and 2/3. The hit rate (0.95 ≥ 0.80) and verdict accuracy (0.88 ≥ 0.73) are both above
+the thresholds fixed before the run, so **the README does not flag the tuning as overfit.**
+
+The misses:
+- `lb3-ash-macro-cosmos` (retrieval miss, verdict still right): both cards are named, and all 4
+  card_rulings slots went to Macro Cosmos's rulings, so Ash's ruling with the Macro Cosmos Q&A
+  wasn't kept. The answer's "yes" rests on the card texts, and it cites no labeled source.
+- `lb3-grapha-twin-twisters-cost` (verdict yes, expected no): Grapha and Twin Twisters are named,
+  so the named cards' chunks replace other card hits, and the "Dark World" archetype ruling
+  ("When discarded by a cost, ... do not activate") isn't retrieved. The answer then says a
+  discard for a cost counts as "by a card effect", which no source says.
+- `lb3-main-phase-2-no-battle` (PARTIAL; verdict yes, expected no): the model reads the
+  rulebook's garbled turn-structure flowchart as Main Phase 2 coming after a skipped Battle Phase.
+
+Caveats:
+- 21 questions: one question moves the hit rate by about 0.05, one verdict by about 0.06.
+- The set may be LLM-drafted (see C3 labeling), and 4 of its 25 sealed answers had no support in
+  the data. Its beginner questions are mostly turn-structure basics (7/7 hit), unlike the
+  round-1 and round-2 lockboxes, whose beginner misses drove this round.
+- The two blind lockboxes before this one each flagged the 0.30 cutoff. In this one no question's
+  top rulebook hit falls in the margin (0.30-0.325; checked after the run, no cutoff), so it
+  neither confirms nor contradicts spec 1.
+
+Leads for a later round (which needs a new sealed set): when two or more cards are named, share
+the card_rulings slots between them; let an archetype's ruling page ("Dark World") compete with a
+named member card; yes/no polarity (`answer-polarity.md`, `everyday-words.md`); and answers from
+memory when retrieval misses (`lockbox-beginner-starting-hand` opens "You draw 5 cards" with no
+source).

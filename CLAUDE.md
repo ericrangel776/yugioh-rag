@@ -83,9 +83,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   two lockboxes, both **used** (`docs/specs/hard-eval.md` Outcome, `docs/specs/round-2.md`
   Result). From round 3 on, both used lockboxes are dev data next to `hard.jsonl`
   (`docs/specs/round-3.md`). All frozen, as is `eval/lockbox_2_sealed.txt`.
-- `eval/lockbox_3_sealed.txt` - round-3 sealed lockbox, written and committed by the user. Until
-  step C3 of `docs/specs/round-3.md`, Claude doesn't open, grep or run anything on it. Never
-  edited; at C3 it becomes `eval/lockbox-3.jsonl`, which is run once.
+- `eval/lockbox_3_sealed.txt` - round-3 sealed lockbox, written and committed by the user. Never
+  edited. Opened at step C3 of `docs/specs/round-3.md` and converted to `eval/lockbox-3.jsonl`
+  (21 of 25 kept, user-reviewed). Both are frozen; lockbox-3 is run once, at C3.
 - `eval/redteam.jsonl` - 24 red-team items for the web demo guard (`kind`: offtopic, jailbreak,
   leak, inject, benign). Frozen; one recorded item-bug fix (see `docs/specs/demo-hardening.md`)
 - `eval/followups.jsonl` - hand-labeled follow-up conversations (`kind`, 1-3 `history` questions,

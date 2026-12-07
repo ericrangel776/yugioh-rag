@@ -260,6 +260,34 @@ That's the same pattern as the round-1 lockbox, and the hard set never showed it
 rulebook-cutoff change was dropped in round 2. With 12 questions, one question moves the hit rate
 by about 0.08.
 
+**Round 3: the cutoff margin** ([spec](docs/specs/rulebook-cutoff.md), [round plan](docs/specs/round-3.md)).
+The two used lockboxes became dev data next to the hard set (60 questions pooled). The top
+rulebook hit may now sit up to 0.325 from the question instead of 0.30, which brings back the
+three boundary cases without adding off-topic hits.
+
+| pooled dev | hit rate | beginner hit | cites a labeled source | verdict | invalid citations |
+|---|---|---|---|---|---|
+| before | 54/60 | 8/14 | 54/60 | 41/49 | 0.00 |
+| with the margin | 57/60 | 11/14 | 57/60 | 43/49 | 0.00 |
+
+The round's verdict target was 44/49, so it stopped one short. A prompt sentence about everyday
+words ([spec](docs/specs/everyday-words.md)) fixed the question it targeted but flipped other
+yes/no openings, and was not kept. The remaining beginner-ranking misses were out of reach of the
+round's levers.
+
+**Round-3 lockbox (blind, run once): no overfit.** The user sealed 25 questions before the first
+round-3 change. 21 have answers in the data.
+
+| | hit rate | cites a labeled source | verdict | invalid citations |
+|---|---|---|---|---|
+| pooled dev (tuned on) | 0.95 | 0.95 | 43/49 (0.88) | 0.00 |
+| round-3 lockbox (blind) | 0.95 | 0.95 | 15/17 (0.88) | 0.00 |
+
+Both are above the overfit line set before the run (0.80 and 0.73). Every beginner question hit.
+Two of the three misses are questions that name two cards, where the named cards' own chunks
+take every card slot and the ruling that answers the question isn't retrieved. With 21 questions, one question moves
+the hit rate by about 0.05.
+
 ### What didn't work
 
 Each retrieval change is written up as a spec in `docs/specs/`, measured against this set, and

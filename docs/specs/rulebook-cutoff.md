@@ -161,7 +161,7 @@ Runs `eval/runs/r3-cutoff-*` (gitignored), default settings, pooled with the scr
   `tribute-not-destroyed` was already a hit through its other label.
 - Retrieval changed for exactly the 3 boundary questions (miss -> hit). No question lost a hit.
 - Verdicts: `lockbox-beginner-mix-pile` and `lb2-beginner-zero-strength-fight` now get the
-  expected "no" (both were "no verdict" with no rulebook source), and
+  expected verdict ("yes" and "no"; both were "no verdict" with no rulebook source), and
   `lockbox-magicians-circle-empty-deck` was right in both runs (it flipped in the baseline). The
   6 verdict misses left are all baseline misses: `droll-cost-refund`,
   `nickname-called-by-hand-copy`, `lb2-beginner-flip-hidden-strength` (PARTIAL),

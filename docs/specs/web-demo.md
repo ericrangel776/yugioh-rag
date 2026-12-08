@@ -263,3 +263,18 @@ and exits 1.
 - **Visitor IP on Cloud is unverified** (`st.context.ip_address` may be the proxy). Step 9 checks
   it. If every visitor shares one key, the hourly limit becomes global. That is still safe for
   cost, so we note it and keep the daily cap as the guard.
+
+## Header check (step 9), 2026-12-07
+- Logged once on Community Cloud (counts and address kinds only): X-Forwarded-For has 2 entries,
+  both private; the connection address is loopback; no `X-Real-IP`, `Forwarded` or
+  `X-Forwarded-Proto`. The visitor's public address reaches the app nowhere, so no
+  `YUGIOH_RAG_TRUSTED_PROXIES` value can find it, and every visitor shared one hourly bucket.
+- Decision (user, 2026-12-07): count per browser session. `client_key` now skips internal
+  addresses (private, carrier-grade NAT, loopback, link-local, unspecified; IPv4-mapped IPv6
+  unmapped first), so on Cloud it falls through to `session:<id>`. A visitor can reset the hourly
+  limit by opening a new session; the 30-question session cap, the 8-second gap and the daily cap
+  still apply, and the daily cap and the DeepSeek balance stay the cost guards (as in Risks).
+  `YUGIOH_RAG_TRUSTED_PROXIES` stays 1; it still matters on hosts that pass a public address.
+- Also found: a push to `main` shows "Updated app!" in the logs but keeps running the old
+  `src/yugioh_rag/*.py`, because Streamlit only reloads modules under the entrypoint's folder
+  (`deploy/streamlit/`). Code changes need **Reboot app** (now in the deploy guide).

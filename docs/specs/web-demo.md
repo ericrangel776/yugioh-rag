@@ -280,7 +280,7 @@ and exits 1.
   (`deploy/streamlit/`). Code changes need **Reboot app** (now in the deploy guide).
 
 ## Result (step 9, live check), 2026-12-08 UTC
-Live at https://yugioh-rag-rulings.streamlit.app/ (Streamlit Community Cloud, Python 3.13).
+Live at https://yugioh-rules-assistant.streamlit.app/ (Streamlit Community Cloud, Python 3.13).
 - **First deploy**: "The demo couldn't load its search index"; the logs showed HTTP 401 from the
   index download (a wrong `YUGIOH_RAG_INDEX_TOKEN` secret). Fixed by the user; the error message
   and the logs named the cause, and the token never appeared in the logs.

@@ -1,7 +1,11 @@
 # --- Claude Code (append these lines to your .gitignore) ---
 # Personal, machine-specific overrides: never commit
 .claude/settings.local.json
+.claude/launch.json
 CLAUDE.local.md
+# Running task notes (/handoff); docs/notes/.gitkeep stays tracked
+docs/notes/CURRENT.md
+docs/notes/archive/
 # Python bytecode (hooks and your own code)
 __pycache__/
 

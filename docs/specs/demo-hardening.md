@@ -72,9 +72,11 @@ def client_key(
 OFF_TOPIC_REPLY = "I can only answer Yu-Gi-Oh! rules and card questions."
 VERDICT_BADGES = {"yes": ("YES", "yr-yes"), "no": ("NO", "yr-no")}
 
+
 def answer_html(text: str, hits: Sequence[Hit]) -> str:
     """The answer as safe HTML: every character escaped first, then a tiny Markdown subset
     (paragraphs, `- ` bullet lists, **bold**, *italic*) and [n] citations as chips."""
+
 
 def verdict_badge(text: str) -> str:
     """A YES/NO badge span when `leading_verdict(text)` finds one, else ""."""
@@ -133,7 +135,10 @@ back to a muted `<div class="yr-preview">` under the title line and note it here
 @runtime_checkable
 class StreamingProvider(LLMProvider, Protocol):
     def stream(
-        self, messages: Sequence[Message], *, on_delta: Callable[[str], None],
+        self,
+        messages: Sequence[Message],
+        *,
+        on_delta: Callable[[str], None],
         max_tokens: int = 1024,
     ) -> Completion: ...
 ```

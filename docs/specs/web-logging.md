@@ -28,6 +28,7 @@ Taken from the brief that asked for this fix, so there was no interview:
 LOG_FORMAT = "%(levelname)s %(name)s: %(message)s"  # the CLI's format
 LOG_HANDLER_NAME = "yugioh_rag.web"
 
+
 def setup_logging() -> None:
     """Show this package's INFO lines in the Streamlit process. Safe to call on every rerun."""
 ```

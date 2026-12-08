@@ -98,6 +98,7 @@ class Reranker(Protocol):
     def model_name(self) -> str: ...
     def score(self, query: str, documents: Sequence[str]) -> list[float]: ...
 
+
 class FastReranker:
     """fastembed TextCrossEncoder, loaded lazily; cache in data/models like FastEmbedder."""
 ```

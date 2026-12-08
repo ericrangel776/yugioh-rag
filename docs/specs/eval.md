@@ -64,17 +64,19 @@ One JSON object per line:
 Add a read-only property so eval can validate labels without loading the index twice:
 ```python
 @property
-def chunks(self) -> tuple[Chunk, ...]: ...   # every indexed chunk, in load order
+def chunks(self) -> tuple[Chunk, ...]: ...  # every indexed chunk, in load order
 ```
 
 ### `src/yugioh_rag/evaluation.py` (new; named so it doesn't shadow the `eval` builtin)
 ```python
 Verdict = Literal["yes", "no"]
 
+
 @dataclass(frozen=True)
 class GoldLabel:
     source: Source
     title: str
+
 
 @dataclass(frozen=True)
 class EvalQuestion:
@@ -83,57 +85,71 @@ class EvalQuestion:
     expected: tuple[GoldLabel, ...]
     verdict: Verdict | None = None
     notes: str = ""
+
     @property
-    def off_topic(self) -> bool: ...          # not self.expected
+    def off_topic(self) -> bool: ...  # not self.expected
+
 
 def load_questions(path: Path) -> list[EvalQuestion]: ...
 def normalize_title(title: str) -> str: ...
 def validate_labels(questions: Sequence[EvalQuestion], chunks: Sequence[Chunk]) -> list[str]: ...
 
+
 @dataclass(frozen=True)
 class RetrievalResult:
     question_id: str
-    hits: list[tuple[Source, str, bool]]      # (source, title, relevant) in returned order
-    found: list[GoldLabel]                    # expected labels matched by at least one hit
+    hits: list[tuple[Source, str, bool]]  # (source, title, relevant) in returned order
+    found: list[GoldLabel]  # expected labels matched by at least one hit
     missing: list[GoldLabel]
-    first_relevant_rank: int | None           # 1-based in the returned list
+    first_relevant_rank: int | None  # 1-based in the returned list
+
     @property
-    def label_recall(self) -> float | None: ...   # found / expected; None when off-topic
+    def label_recall(self) -> float | None: ...  # found / expected; None when off-topic
+
 
 def score_retrieval(question: EvalQuestion, hits: Sequence[Hit]) -> RetrievalResult: ...
+
 
 @dataclass(frozen=True)
 class AnswerCheck:
     question_id: str
     answer_text: str
-    cites_expected: bool | None      # a cited source matches a label; None when off-topic
+    cites_expected: bool | None  # a cited source matches a label; None when off-topic
     no_invalid_citations: bool
-    says_not_covered: bool | None    # only for off-topic questions
-    verdict: Verdict | None          # leading yes/no found in the answer
-    verdict_ok: bool | None          # None when the question has no verdict
-    error: str | None                # LLMError message; the other fields are then None/False
-    model: str | None                # model the API reported
+    says_not_covered: bool | None  # only for off-topic questions
+    verdict: Verdict | None  # leading yes/no found in the answer
+    verdict_ok: bool | None  # None when the question has no verdict
+    error: str | None  # LLMError message; the other fields are then None/False
+    model: str | None  # model the API reported
+
 
 def leading_verdict(text: str) -> Verdict | None: ...
 def says_not_covered(text: str) -> bool: ...
 def check_answer(question: EvalQuestion, answer: Answer) -> AnswerCheck: ...
 
+
 @dataclass(frozen=True)
 class EvalReport:
     per_source: int
-    sources: list[Source]                     # the sources searched
+    sources: list[Source]  # the sources searched
     retrieval: list[RetrievalResult]
-    answers: list[AnswerCheck]                # empty unless --answers
-    skipped: list[str]                        # question ids with no labels left after --source
+    answers: list[AnswerCheck]  # empty unless --answers
+    skipped: list[str]  # question ids with no labels left after --source
 
-    def metrics(self) -> dict[str, float | int | None]: ...         # overall
+    def metrics(self) -> dict[str, float | int | None]: ...  # overall
     def source_metrics(self) -> dict[Source, dict[str, float | int | None]]: ...
 
-def run_eval(questions: Sequence[EvalQuestion], searcher: Searcher, *, per_source: int = 4,
-             sources: Sequence[Source] | None = None,
-             answerer: Answerer | None = None) -> EvalReport: ...
+
+def run_eval(
+    questions: Sequence[EvalQuestion],
+    searcher: Searcher,
+    *,
+    per_source: int = 4,
+    sources: Sequence[Source] | None = None,
+    answerer: Answerer | None = None,
+) -> EvalReport: ...
 def report_to_json(report: EvalReport, meta: Mapping[str, object]) -> dict[str, object]: ...
-def format_report(report: EvalReport, *, verbose: bool = False) -> str: ...   # ASCII only
+def format_report(report: EvalReport, *, verbose: bool = False) -> str: ...  # ASCII only
 ```
 Reuse `Searcher`, `Answerer`, `Answer`, `NO_CONTEXT_ANSWER` from `answer.py` and `Hit` from
 `retrieval/search.py`. No new dependencies (`difflib`, `json`, `re` only).

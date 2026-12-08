@@ -47,7 +47,7 @@ Imports only `yugioh_rag.answer` and `yugioh_rag.llm` (no vendor SDK).
 ```python
 HISTORY_TURNS = 3
 HISTORY_ANSWER_CHARS = 400
-MAX_REWRITE_CHARS = 400        # longer replies are treated as a failed rewrite
+MAX_REWRITE_CHARS = 400  # longer replies are treated as a failed rewrite
 REWRITE_MAX_TOKENS = 128
 
 REWRITE_PROMPT = (
@@ -58,22 +58,26 @@ REWRITE_PROMPT = (
     "it unchanged. Do not answer it. Reply with the question only."
 )
 
+
 @dataclass(frozen=True)
 class Turn:
-    question: str              # the standalone question that was searched
-    answer: str                # citations stripped, whitespace collapsed, cut to 400 chars + "…"
+    question: str  # the standalone question that was searched
+    answer: str  # citations stripped, whitespace collapsed, cut to 400 chars + "…"
+
 
 @dataclass(frozen=True)
 class Rewrite:
-    question: str              # what to search with
-    changed: bool              # differs from the input (case/whitespace-insensitive)
-    completion: Completion | None   # None: no history (no call) or fallback after a bad reply
-    fallback: bool = False     # the reply was empty/too long, so the input is used as typed
+    question: str  # what to search with
+    changed: bool  # differs from the input (case/whitespace-insensitive)
+    completion: Completion | None  # None: no history (no call) or fallback after a bad reply
+    fallback: bool = False  # the reply was empty/too long, so the input is used as typed
+
 
 @dataclass(frozen=True)
 class ChatTurn:
     answer: Answer
     rewrite: Rewrite
+
 
 def history_answer(text: str) -> str: ...
 def build_rewrite_messages(history: Sequence[Turn], question: str) -> list[Message]: ...
@@ -82,15 +86,19 @@ def parse_rewrite(text: str, fallback: str) -> tuple[str, bool]:
     wrapping quotes only when the whole line is wrapped in one pair and holds no other quote of that kind
     (so '"A Case for K9" ...' survives); empty or > MAX_REWRITE_CHARS -> (fallback, True)."""
 
+
 class Conversation:
-    def __init__(self, answerer: Answerer, provider: LLMProvider, *,
-                 max_turns: int = HISTORY_TURNS) -> None: ...   # max_turns < 1 -> ValueError
+    def __init__(
+        self, answerer: Answerer, provider: LLMProvider, *, max_turns: int = HISTORY_TURNS
+    ) -> None: ...  # max_turns < 1 -> ValueError
     @property
     def history(self) -> tuple[Turn, ...]: ...
     def rewrite(self, question: str) -> Rewrite:
         """No history -> Rewrite(question, False, None), no LLM call. LLMError propagates."""
+
     def ask(self, question: str) -> ChatTurn:
         """rewrite -> answerer.answer(rewrite.question) -> append Turn, keep last max_turns."""
+
     def reset(self) -> None: ...
 ```
 `build_rewrite_messages` gives a system message (`REWRITE_PROMPT`) and one user message:

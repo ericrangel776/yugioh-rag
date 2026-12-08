@@ -141,14 +141,40 @@ class UsageLimiter:
             return len(self._recent)
 
 
+# Addresses that belong to the host's own network, never to an internet visitor. On Streamlit
+# Community Cloud every X-Forwarded-For entry and the connection address are of this kind
+# (web-demo.md step 9), so keying on them would put every visitor in one bucket.
+_INTERNAL_NETWORKS = tuple(
+    ipaddress.ip_network(network)
+    for network in (
+        "0.0.0.0/8",  # unspecified
+        "10.0.0.0/8",  # private (RFC 1918)
+        "100.64.0.0/10",  # carrier-grade NAT
+        "127.0.0.0/8",  # loopback
+        "169.254.0.0/16",  # link-local
+        "172.16.0.0/12",  # private (RFC 1918)
+        "192.168.0.0/16",  # private (RFC 1918)
+        "::/128",  # unspecified
+        "::1/128",  # loopback
+        "fc00::/7",  # unique local
+        "fe80::/10",  # link-local
+    )
+)
+
+
 def _valid_ip(value: str | None) -> str | None:
-    """The normalized address, or None when `value` is not an IP address."""
+    """The normalized address, or None when `value` is not an IP address or is internal."""
     if not value:
         return None
     try:
-        return str(ipaddress.ip_address(value.strip()))
+        address = ipaddress.ip_address(value.strip())
     except ValueError:
         return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if any(address in network for network in _INTERNAL_NETWORKS):
+        return None
+    return str(address)
 
 
 def client_key(
@@ -159,7 +185,8 @@ def client_key(
     With `trusted_proxies` proxies in front of the app, the entry at position
     `-trusted_proxies` of X-Forwarded-For is the address the outermost trusted proxy saw; the
     entries before it are whatever the client sent, so they are never trusted. Falls back to the
-    connection IP, then the browser session. `trusted_proxies=0` ignores the header.
+    connection IP, then the browser session. `trusted_proxies=0` ignores the header. An internal
+    address (private, loopback, link-local) never identifies a visitor, so it is skipped too.
     """
     if trusted_proxies >= 1:
         for name, value in headers.items():

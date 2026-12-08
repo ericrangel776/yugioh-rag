@@ -114,7 +114,9 @@ A "visitor" is the address in `X-Forwarded-For` at position `-YUGIOH_RAG_TRUSTED
 (default 1: the entry the one proxy in front of the app appended). Entries before it come from
 the client and are never trusted. Set it to the number of proxies that append an entry on the
 host (`0` ignores the header and uses the connection address); `docs/specs/web-demo.md` step 9
-says how to check it.
+says how to check it. Internal addresses (private, loopback, link-local) never count as a
+visitor. On Community Cloud every address the app sees is internal (checked 2026-12-07), so
+there a visitor is a browser session; leave the setting at 1.
 
 The "Start asking" button, the 8-second cooldown and the 30-question cap per browser session are
 friction only: a scripted browser can click the button and open new sessions. The daily cap and
@@ -140,6 +142,12 @@ YUGIOH_RAG_DATA_DIR = "/tmp/yugioh-rag"   # writable scratch space for the index
 
 The first start downloads the index (about 92 MB) and the embedding model (about 65 MB), then
 loads the index into memory (about 600 MiB). Expect about a minute.
+
+## Updating the code
+
+After a merge to `main`, the logs show "Updated app!", but the app keeps running the old
+`src/yugioh_rag/` code: Streamlit only reloads modules under `deploy/streamlit/`. Choose
+**Reboot app** under **Manage app**. A reboot also resets the usage counters.
 
 ## Updating the index
 

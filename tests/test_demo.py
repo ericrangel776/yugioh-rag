@@ -544,3 +544,36 @@ def test_counter_pads_to_four_digits(remaining: int, pad: str, digits: str) -> N
     shown = counter_html(remaining)
     assert f'<span class="yr-lp-pad">{pad}</span>{digits}</span>' in shown
     assert f'aria-label="{digits} questions left today"' in shown
+
+
+@pytest.mark.parametrize(
+    "internal",
+    ["10.12.0.5", "172.16.3.4", "192.168.1.9", "100.64.0.1", "127.0.0.1", "169.254.0.2", "0.0.0.0"]
+    + ["::1", "fd00::5", "fe80::1", "::ffff:10.0.0.7"],
+)
+def test_client_key_skips_internal_addresses(internal: str) -> None:
+    # Streamlit Community Cloud: every forwarded entry and the connection are internal, so the
+    # only per-visitor key left is the browser session.
+    headers = {"X-Forwarded-For": f"10.1.2.3, {internal}"}
+    assert client_key(headers, internal, "s1") == "session:s1"
+    assert client_key(headers, "192.0.2.5", "s1") == "ip:192.0.2.5"
+    assert client_key({}, internal, "s1") == "session:s1"
+
+
+def test_client_key_cloud_shape_counts_sessions_separately() -> None:
+    # The shape logged on Community Cloud: two private entries and a loopback connection.
+    headers = {"X-Forwarded-For": "10.0.4.17, 10.0.9.2"}
+    first = client_key(headers, "127.0.0.1", "browser-a")
+    second = client_key(headers, "127.0.0.1", "browser-b")
+    assert (first, second) == ("session:browser-a", "session:browser-b")
+
+
+def test_client_key_does_not_fall_back_to_a_client_entry_when_the_trusted_one_is_internal() -> None:
+    # "1.2.3.4" came from the client; skipping the internal trusted entry must not promote it.
+    headers = {"X-Forwarded-For": "1.2.3.4, 10.0.0.9"}
+    assert client_key(headers, None, "s1") == "session:s1"
+
+
+def test_client_key_unmaps_ipv4_mapped_public_addresses() -> None:
+    headers = {"X-Forwarded-For": "::ffff:203.0.113.7"}
+    assert client_key(headers, None, "s1") == "ip:203.0.113.7"

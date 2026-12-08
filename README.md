@@ -350,7 +350,7 @@ environment variables take precedence. See `.env.example`.
 | `YUGIOH_RAG_REQUEST_DELAY` | `1.0` | seconds between download requests |
 | `YUGIOH_RAG_DEMO_HOURLY_LIMIT` | `10` | web demo: LLM-backed questions per visitor per hour |
 | `YUGIOH_RAG_DEMO_DAILY_LIMIT` | `200` | web demo: LLM-backed questions per UTC day, all visitors |
-| `YUGIOH_RAG_TRUSTED_PROXIES` | `1` | web demo: proxies in front of the app; the visitor is the `X-Forwarded-For` entry they appended (`0` ignores the header) |
+| `YUGIOH_RAG_TRUSTED_PROXIES` | `1` | web demo: proxies in front of the app; the visitor is the `X-Forwarded-For` entry they appended (`0` ignores the header; internal addresses are skipped, so on Streamlit Cloud a visitor is a browser session) |
 | `YUGIOH_RAG_INDEX_URL`, `_TOKEN`, `_SHA256` | (none) | hosted demo only: where to download the prebuilt index when `data/index` is missing ([deploy guide](deploy/streamlit/README.md)) |
 
 ## Project layout

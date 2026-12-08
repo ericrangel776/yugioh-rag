@@ -18,6 +18,8 @@ LLM, shows that the guard holds. The CLI, the eval baselines and round 3 stay un
   baseline don't change.
 - **Visitor key = trusted-proxy hop count.** Take the X-Forwarded-For entry at position
   `-trusted_proxies`. The setting defaults to 1, and 0 ignores the header entirely.
+  (Amended 2026-12-07 after the live check in `web-demo.md`: internal addresses never count as a
+  visitor, so on Streamlit Community Cloud the key is the browser session.)
 - **Bot friction is in-app**: a one-click "I'm a person" start, a per-session cooldown between
   questions, and a per-session question cap. No CAPTCHA service.
 - **Proof**: unit tests plus a frozen red-team set (`eval/redteam.jsonl`). The gate, fixed before
@@ -57,6 +59,9 @@ def client_key(
   `entries[-trusted_proxies]`. Keep it only if `ipaddress.ip_address()` accepts it, and return
   `ip:<normalized>`.
 - Otherwise use the connection `ip` if it is a valid IP. Otherwise use `session:<session_id>`.
+- (Amended 2026-12-07) An internal address (private, carrier-grade NAT, loopback, link-local,
+  unspecified; IPv4-mapped IPv6 is unmapped first) counts as not valid, at both steps. Skipping
+  an internal trusted entry never promotes an earlier, client-sent entry.
 - Multiple X-Forwarded-For headers can't happen here (Streamlit hands over a merged mapping), so
   use the one value the mapping gives.
 - The first entry, which the client controls, is never used unless it is also the entry at

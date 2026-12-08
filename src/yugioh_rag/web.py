@@ -6,6 +6,7 @@ is `deploy/streamlit/streamlit_app.py`, which calls `main()`. The theme lives in
 """
 
 import html
+import ipaddress
 import logging
 import time
 import uuid
@@ -179,9 +180,47 @@ def _reset() -> None:
     st.session_state["conversation"] = None
 
 
+def _ip_kind(value: str | None) -> str:
+    """TEMPORARY (web-demo.md step 9): what kind of address this is, never the address."""
+    try:
+        address = ipaddress.ip_address(value or "")
+    except ValueError:
+        return "none" if not value else "invalid"
+    if address.is_loopback:
+        return "loopback"
+    return "private" if address.is_private else "public"
+
+
+def _log_forwarded_shape(headers: dict[str, str], ip: str | None) -> None:
+    """TEMPORARY (web-demo.md step 9): log the X-Forwarded-For shape once per session.
+
+    Only counts, kinds and positions are logged, never an address. Removed after the check.
+    """
+    if st.session_state.get("xff_logged"):
+        return
+    st.session_state["xff_logged"] = True
+    raw = next((v for k, v in headers.items() if k.lower() == "x-forwarded-for"), None)
+    entries = [e.strip() for e in raw.split(",") if e.strip()] if raw is not None else []
+    own = [i - len(entries) for i, entry in enumerate(entries) if ip and entry == ip]
+    proxy_headers = sorted(
+        k.lower() for k in headers if k.lower() in {"x-real-ip", "forwarded", "x-forwarded-proto"}
+    )
+    logger.info(
+        "TEMP header check: xff_present=%s entries=%d kinds=%s connection=%s "
+        "connection_at=%s other_headers=%s",
+        raw is not None,
+        len(entries),
+        [_ip_kind(e) for e in entries],
+        _ip_kind(ip),
+        own,
+        proxy_headers,
+    )
+
+
 def _client(trusted_proxies: int) -> str:
     headers = {k: v for k, v in st.context.headers.items()}
     ip = st.context.ip_address
+    _log_forwarded_shape(headers, ip if isinstance(ip, str) else None)
     # A real server gives str | None; anything else (e.g. AppTest's stand-in) is ignored.
     return client_key(
         headers,

@@ -58,27 +58,36 @@ If the card has no rulings page: `"missing": true`, `"wikitext": ""` (cached so 
 ```python
 @dataclass(frozen=True)
 class Settings:
-    data_dir: Path            # env YUGIOH_RAG_DATA_DIR, default Path("data")
-    user_agent: str           # env YUGIOH_RAG_USER_AGENT, default "yugioh-rag/0.1 (personal project)"
+    data_dir: Path  # env YUGIOH_RAG_DATA_DIR, default Path("data")
+    user_agent: str  # env YUGIOH_RAG_USER_AGENT, default "yugioh-rag/0.1 (personal project)"
     request_delay_seconds: float  # env YUGIOH_RAG_REQUEST_DELAY, default 1.0
-def load_settings() -> Settings: ...   # invalid float -> ValueError naming the variable
+
+
+def load_settings() -> Settings: ...  # invalid float -> ValueError naming the variable
 ```
 Add the three variables to `.env.example` with their defaults commented out.
 
 `src/yugioh_rag/ingestion/models.py`
 ```python
 Source = Literal["rulebook", "card_text", "card_rulings"]
+
+
 @dataclass(frozen=True)
 class Chunk:
-    id: str                  # f"{source}:{slug}:{index}", deterministic
+    id: str  # f"{source}:{slug}:{index}", deterministic
     source: Source
-    title: str               # section heading or card name
+    title: str  # section heading or card name
     text: str
-    metadata: dict[str, str] # e.g. card_id, card_name, page, url, license
+    metadata: dict[str, str]  # e.g. card_id, card_name, page, url, license
+
     def to_json(self) -> str: ...
     @classmethod
     def from_json(cls, line: str) -> "Chunk": ...
-def slugify(name: str) -> str: ...  # lowercase, non-alnum -> "-", trimmed, plus "-" + first 8 hex of sha1(name)
+
+
+def slugify(
+    name: str,
+) -> str: ...  # lowercase, non-alnum -> "-", trimmed, plus "-" + first 8 hex of sha1(name)
 ```
 
 `src/yugioh_rag/ingestion/chunking.py`
@@ -93,14 +102,30 @@ if needed. Returns `[]` for blank input and never returns empty strings.
 ```python
 CARDINFO_URL = "https://db.ygoprodeck.com/api/v7/cardinfo.php"
 YUGIPEDIA_API = "https://yugipedia.com/api.php"
+
+
 @dataclass
 class FetchReport:
-    fetched: int; cached: int; missing: int; failed: list[str]
+    fetched: int
+    cached: int
+    missing: int
+    failed: list[str]
+
+
 def make_client(settings: Settings) -> httpx.Client: ...
 def fetch_card_db(client: httpx.Client, raw_dir: Path, refresh: bool = False) -> Path: ...
-def select_card_names(cardinfo_path: Path, limit: int | None, names_file: Path | None) -> list[str]: ...
-def fetch_rulings(client: httpx.Client, names: list[str], raw_dir: Path, *, refresh: bool = False,
-                  delay: float = 1.0, sleep: Callable[[float], None] = time.sleep) -> FetchReport: ...
+def select_card_names(
+    cardinfo_path: Path, limit: int | None, names_file: Path | None
+) -> list[str]: ...
+def fetch_rulings(
+    client: httpx.Client,
+    names: list[str],
+    raw_dir: Path,
+    *,
+    refresh: bool = False,
+    delay: float = 1.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> FetchReport: ...
 ```
 - Retry 429 and 5xx up to 3 times with backoff (`delay * 2**attempt`, via the injected `sleep`).
   After that, add the name to `failed` and continue with the next card.
@@ -113,7 +138,11 @@ def fetch_rulings(client: httpx.Client, names: list[str], raw_dir: Path, *, refr
 ```python
 @dataclass(frozen=True)
 class Section:
-    title: str; text: str; start_page: int   # 1-based
+    title: str
+    text: str
+    start_page: int  # 1-based
+
+
 def sections_from_pages(outline: list[tuple[str, int]], page_texts: list[str]) -> list[Section]: ...
 def load_rulebook(pdf_path: Path) -> list[Section]: ...
 def rulebook_chunks(sections: list[Section]) -> list[Chunk]: ...
@@ -177,7 +206,12 @@ left out if the raw file has none).
 ```python
 @dataclass
 class IngestStats:
-    rulebook: int; card_text: int; card_rulings: int; skipped_files: list[str]
+    rulebook: int
+    card_text: int
+    card_rulings: int
+    skipped_files: list[str]
+
+
 def run_ingest(raw_dir: Path, out_path: Path, rulebook_path: Path | None = None) -> IngestStats: ...
 ```
 - Collect chunks from all three sources. A missing source logs a warning and contributes 0.

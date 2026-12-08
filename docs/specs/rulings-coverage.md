@@ -55,7 +55,7 @@ BATCH_SIZE = 50  # MediaWiki's limit on titles per query for normal clients
 
 New field on `FetchReport` (default keeps the per-card path unchanged):
 ```python
-listed: int = 0   # pages found by list_rulings_pages (all-rulings mode only)
+listed: int = 0  # pages found by list_rulings_pages (all-rulings mode only)
 ```
 
 New functions:
@@ -69,6 +69,7 @@ def list_rulings_pages(client: httpx.Client, *, delay: float, sleep: Sleep) -> l
     Raises FetchError on a bad response shape (no query.allpages list), via _get_with_retry.
     Duplicate titles are removed, order kept.
     """
+
 
 def fetch_all_rulings(
     client: httpx.Client,
@@ -110,6 +111,7 @@ def fetch_all_rulings(
 ```python
 DROPPED_SECTIONS = frozenset({"previously official rulings", "references"})  # compared lowercased
 
+
 def clean_sections(wikitext: str) -> list[tuple[str, str]]:
     """(level-2 heading, plain body) per kept section, in page order.
 
@@ -117,6 +119,7 @@ def clean_sections(wikitext: str) -> list[tuple[str, str]]:
     stay inside their level-2 section as a plain line, as today. Sections whose heading is in
     DROPPED_SECTIONS, and all their sub-sections, are dropped. Sections with no body are dropped.
     """
+
 
 def clean_wikitext(wikitext: str) -> str:
     """Unchanged contract: blocks of 'heading\\nbody' joined by blank lines, built on clean_sections."""

@@ -46,10 +46,12 @@ Simulated by filtering the current top-4-per-source hits (no backfill):
 ```python
 DEFAULT_MAX_DISTANCE: float | None = 0.30
 
+
 @dataclass(frozen=True)
 class Settings:
     ...
-    max_distance: float | None = DEFAULT_MAX_DISTANCE   # None = cutoff disabled
+    max_distance: float | None = DEFAULT_MAX_DISTANCE  # None = cutoff disabled
+
 
 def parse_max_distance(name: str, raw: str) -> float | None: ...
 ```
@@ -68,11 +70,18 @@ class Hit:
     score: float
     vector_rank: int | None
     bm25_rank: int | None
-    distance: float | None = None   # cosine distance to the query (1 - cos); None only for fakes
+    distance: float | None = None  # cosine distance to the query (1 - cos); None only for fakes
+
 
 class Retriever:
-    def __init__(self, index_dir: Path, embedder: Embedder, *, candidates: int = 50,
-                 max_distance: float | None = None) -> None: ...
+    def __init__(
+        self,
+        index_dir: Path,
+        embedder: Embedder,
+        *,
+        candidates: int = 50,
+        max_distance: float | None = None,
+    ) -> None: ...
     @property
     def max_distance(self) -> float | None: ...
 ```

@@ -39,8 +39,9 @@ the index loaded.
 
 ### `src/yugioh_rag/config.py` (change)
 ```python
-ENV_FILE = Path(".env")          # module-level so tests can monkeypatch it
+ENV_FILE = Path(".env")  # module-level so tests can monkeypatch it
 DEFAULT_LLM_PROVIDER = "deepseek"
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -49,11 +50,12 @@ class Settings:
     request_delay_seconds: float
     embed_model: str = DEFAULT_EMBED_MODEL
     llm_provider: str = DEFAULT_LLM_PROVIDER
-    llm_api_key: str = field(default="", repr=False)   # never shown in repr/logs
-    llm_model: str = ""                                # "" = provider's default
+    llm_api_key: str = field(default="", repr=False)  # never shown in repr/logs
+    llm_model: str = ""  # "" = provider's default
+
 
 def read_env_file(path: Path) -> dict[str, str]: ...
-def load_settings(env_file: Path | None = None) -> Settings: ...   # None -> ENV_FILE
+def load_settings(env_file: Path | None = None) -> Settings: ...  # None -> ENV_FILE
 ```
 - `read_env_file`: missing file -> `{}`. Per line: strip; skip blank lines and lines starting
   with `#`; drop a leading `export `; split on the first `=`; key stripped, value stripped and one
@@ -70,27 +72,38 @@ def load_settings(env_file: Path | None = None) -> Settings: ...   # None -> ENV
 ```python
 Role = Literal["system", "user", "assistant"]
 
+
 @dataclass(frozen=True)
 class Message:
     role: Role
     content: str
 
+
 @dataclass(frozen=True)
 class Completion:
     text: str
-    model: str                     # model name the API reports
+    model: str  # model name the API reports
     input_tokens: int | None
     output_tokens: int | None
 
-class LLMError(Exception):         """Request failed: network, timeout, API error, empty reply."""
-class LLMAuthError(LLMError):      """The API key was rejected (401/403)."""
-class LLMConfigError(LLMError):    """Unknown provider or missing API key; raised before any request."""
+
+class LLMError(Exception):
+    """Request failed: network, timeout, API error, empty reply."""
+
+
+class LLMAuthError(LLMError):
+    """The API key was rejected (401/403)."""
+
+
+class LLMConfigError(LLMError):
+    """Unknown provider or missing API key; raised before any request."""
+
 
 class LLMProvider(Protocol):
     @property
-    def name(self) -> str: ...     # e.g. "deepseek"
+    def name(self) -> str: ...  # e.g. "deepseek"
     @property
-    def model(self) -> str: ...    # configured model
+    def model(self) -> str: ...  # configured model
     def complete(self, messages: Sequence[Message], *, max_tokens: int = 1024) -> Completion: ...
 ```
 
@@ -119,6 +132,8 @@ class DeepSeekProvider:
 ### `src/yugioh_rag/llm/__init__.py` (change: add the registry)
 ```python
 def make_provider(settings: Settings) -> LLMProvider: ...
+
+
 PROVIDER_NAMES: tuple[str, ...] = ("deepseek",)
 ```
 - Unknown `settings.llm_provider` -> `LLMConfigError("unknown LLM_PROVIDER 'x'; choose one of: deepseek")`.

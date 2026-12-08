@@ -60,8 +60,9 @@ Not asked; the smallest change, stated as assumptions:
   same tokens the source-wide BM25 uses).
 - New private method:
   ```python
-  def _rank_named(self, query_vec: list[float], tokens: list[str],
-                  named: list[str], distance: dict[str, float]) -> list[str]:
+  def _rank_named(
+      self, query_vec: list[float], tokens: list[str], named: list[str], distance: dict[str, float]
+  ) -> list[str]:
       """`named` ordered by RRF of vector distance and BM25, both computed among `named` only."""
   ```
   - Vector ranking: every named id by cosine distance, ascending, ties by id. Distances already

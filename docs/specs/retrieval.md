@@ -41,7 +41,7 @@ folder, which Windows may clean.
 ### Config: `src/yugioh_rag/config.py`
 Add to `Settings`:
 ```python
-embed_model: str   # env YUGIOH_RAG_EMBED_MODEL, default "BAAI/bge-small-en-v1.5"
+embed_model: str  # env YUGIOH_RAG_EMBED_MODEL, default "BAAI/bge-small-en-v1.5"
 ```
 Paths are derived, not new settings: `data_dir / "index"`, `data_dir / "models"`.
 Add `# YUGIOH_RAG_EMBED_MODEL=BAAI/bge-small-en-v1.5` to `.env.example`. A blank value means the default.
@@ -55,6 +55,7 @@ class Embedder(Protocol):
     def embed_passages(self, texts: Sequence[str]) -> list[list[float]]: ...
     def embed_query(self, text: str) -> list[float]: ...
 
+
 class FastEmbedder:
     def __init__(self, model_name: str, cache_dir: Path) -> None: ...  # lazy-loads TextEmbedding
 ```
@@ -66,19 +67,32 @@ class FastEmbedder:
 ### `src/yugioh_rag/retrieval/index.py`
 ```python
 COLLECTION = "chunks"
-RESERVED_KEYS = ("source", "title", "text_hash")   # added to each chunk's Chroma metadata
+RESERVED_KEYS = ("source", "title", "text_hash")  # added to each chunk's Chroma metadata
+
 
 @dataclass
 class IndexStats:
-    added: int; updated: int; deleted: int; unchanged: int; rebuilt: bool
+    added: int
+    updated: int
+    deleted: int
+    unchanged: int
+    rebuilt: bool
+
 
 class IndexNotFoundError(Exception): ...
 
-def open_client(index_dir: Path) -> ClientAPI: ...        # PersistentClient, anonymized_telemetry=False
-def load_chunks(path: Path) -> list[Chunk]: ...           # Chunk.from_json per line
-def text_hash(chunk: Chunk) -> str: ...                   # sha1 of title + "\n" + text
-def build_index(chunks: Sequence[Chunk], embedder: Embedder, index_dir: Path, *,
-                rebuild: bool = False, batch_size: int = 256) -> IndexStats: ...
+
+def open_client(index_dir: Path) -> ClientAPI: ...  # PersistentClient, anonymized_telemetry=False
+def load_chunks(path: Path) -> list[Chunk]: ...  # Chunk.from_json per line
+def text_hash(chunk: Chunk) -> str: ...  # sha1 of title + "\n" + text
+def build_index(
+    chunks: Sequence[Chunk],
+    embedder: Embedder,
+    index_dir: Path,
+    *,
+    rebuild: bool = False,
+    batch_size: int = 256,
+) -> IndexStats: ...
 def load_indexed_chunks(index_dir: Path) -> tuple[str, list[Chunk]]: ...  # (model name, chunks)
 ```
 - `load_chunks`: missing file: `FileNotFoundError`. A malformed line: `ValueError` naming the
@@ -103,17 +117,22 @@ def load_indexed_chunks(index_dir: Path) -> tuple[str, list[Chunk]]: ...  # (mod
 @dataclass(frozen=True)
 class Hit:
     chunk: Chunk
-    score: float              # RRF score
-    vector_rank: int | None   # 1-based within its source; None if not in that list
+    score: float  # RRF score
+    vector_rank: int | None  # 1-based within its source; None if not in that list
     bm25_rank: int | None
 
-def tokenize(text: str) -> list[str]: ...    # lowercase, re [a-z0-9]+, drop a small built-in stopword list
+
+def tokenize(
+    text: str,
+) -> list[str]: ...  # lowercase, re [a-z0-9]+, drop a small built-in stopword list
 def rrf(rankings: Sequence[Sequence[str]], k: int = 60) -> dict[str, float]: ...
+
 
 class Retriever:
     def __init__(self, index_dir: Path, embedder: Embedder, *, candidates: int = 50) -> None: ...
-    def search(self, query: str, *, per_source: int = 4,
-               sources: Sequence[Source] | None = None) -> list[Hit]: ...
+    def search(
+        self, query: str, *, per_source: int = 4, sources: Sequence[Source] | None = None
+    ) -> list[Hit]: ...
 ```
 - `__init__` loads the indexed chunks once (`load_indexed_chunks`) and builds one `BM25Okapi`
   per source over `tokenize(title + " " + text)`. If the index's model differs from

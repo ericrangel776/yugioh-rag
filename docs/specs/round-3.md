@@ -286,8 +286,9 @@ come out, with and without the PARTIAL question, and by category.
 ## Result (2026-12-06)
 **Round 3 stopped one verdict short of A3; the blind lockbox-3 shows no overfit.**
 
-Dev data (pooled hard + lockbox + lockbox-2, 60 questions, both answer runs alike), before and
-after the kept change (spec 1, the top rulebook hit's 0.025 cutoff margin):
+Dev data (pooled hard + lockbox + lockbox-2, 60 questions; the two answer runs agree except the
+baseline verdict, 41 and 40), before and after the kept change (spec 1, the top rulebook hit's
+0.025 cutoff margin):
 | | hit | beginner hit | cites | verdict (of 49) | invalid |
 |---|---|---|---|---|---|
 | round-3 baseline | 54/60 | 8/14 | 54/60 | 41 / 40 | 0 |

@@ -179,8 +179,8 @@ nicknames ("MST", "Nib", "Ash"), and beginner wording with no game terms
 Answers cited a labeled source 0.82 of the time, with no invalid citations, and the yes/no verdict
 matched 24 of 28. Most misses were nicknames, which exact card-name matching didn't catch, and
 beginner wording. The spec fixes targets for when tuning is done. A
-separate 14-question lockbox set (`eval/lockbox.jsonl`) is run only once, at the end, to check that
-the tuning didn't overfit the hard set.
+separate 14-question lockbox set (`eval/lockbox.jsonl`) was run once, after tuning stopped, to
+check that the tuning didn't overfit the hard set (results below).
 
 ### Web demo guard
 
@@ -273,7 +273,7 @@ three boundary cases without adding off-topic hits.
 
 | pooled dev | hit rate | beginner hit | cites a labeled source | verdict | invalid citations |
 |---|---|---|---|---|---|
-| before | 54/60 | 8/14 | 54/60 | 41/49 | 0.00 |
+| before | 54/60 | 8/14 | 54/60 | 41/49 (40 in the second run) | 0.00 |
 | with the margin | 57/60 | 11/14 | 57/60 | 43/49 | 0.00 |
 
 The round's verdict target was 44/49, so it stopped one short. A prompt sentence about everyday

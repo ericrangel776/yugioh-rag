@@ -278,3 +278,23 @@ and exits 1.
 - Also found: a push to `main` shows "Updated app!" in the logs but keeps running the old
   `src/yugioh_rag/*.py`, because Streamlit only reloads modules under the entrypoint's folder
   (`deploy/streamlit/`). Code changes need **Reboot app** (now in the deploy guide).
+
+## Result (step 9, live check), 2026-12-08 UTC
+Live at https://yugioh-rag-rulings.streamlit.app/ (Streamlit Community Cloud, Python 3.13).
+- **First deploy**: "The demo couldn't load its search index"; the logs showed HTTP 401 from the
+  index download (a wrong `YUGIOH_RAG_INDEX_TOKEN` secret). Fixed by the user; the error message
+  and the logs named the cause, and the token never appeared in the logs.
+- **Cold start**: about 50 s from "Uvicorn server started" (03:33:04) to the index downloaded,
+  unpacked and loaded and the embedding model fetched (03:33:51).
+- **Answers**: the first-turn attack, Monster Tokens and Ash Blossom examples each answered with
+  a RULING NO badge, citation chips and a source list. An off-topic question (banana bread) was
+  refused without an LLM call.
+- **Limits** (with `YUGIOH_RAG_DEMO_HOURLY_LIMIT = 2` and a reboot): in one session, questions 1
+  and 2 were answered and question 3 got "You've reached the demo limit of 2 questions per hour"
+  with sources only. A second session (new tab) was answered in full, so sessions count
+  separately. The counter went 200 -> 198 -> 197: the blocked question wasn't counted.
+- **Logs**: no errors after startup; no token, `sk-` key or `Bearer` header anywhere.
+- **Memory**: not measurable. "Manage app" shows no memory figure; the app never restarted or
+  showed "Oh no" across several reboots and the tests above, so it fits Cloud's limit.
+- Settings and secrets only take effect on **Reboot app** (the services, limiter included, are
+  built once per process), like code changes (see the header check above).

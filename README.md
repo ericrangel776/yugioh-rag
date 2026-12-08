@@ -6,6 +6,12 @@ generation (RAG) pipeline. Hybrid search (local embeddings plus BM25) finds the 
 and an LLM answers from those passages only, with numbered citations. If nothing relevant is
 found, it says so instead of guessing.
 
+**Try it:** [yugioh-rag-rulings.streamlit.app](https://yugioh-rag-rulings.streamlit.app/), a web
+demo with a shared daily question limit. If nobody has used it for a while, Streamlit wakes it up
+first, which takes about a minute.
+
+![The web demo answering "Can Monster Tokens be used as Xyz Material?" with a RULING NO badge, citation chips and a source list](docs/img/web-demo.gif)
+
 The index holds about 25,000 chunks: 81 rulebook sections, card text for 14,664 cards, and 10,336
 rulings chunks covering 6,956 cards.
 

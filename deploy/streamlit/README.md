@@ -108,7 +108,8 @@ the cap is the balance itself:
   ("The language model is unavailable right now"). Top up to restore answers; no reboot needed.
 
 The app also caps usage itself: `YUGIOH_RAG_DEMO_HOURLY_LIMIT` (default 10 per visitor) and
-`YUGIOH_RAG_DEMO_DAILY_LIMIT` (default 200 in total). Both reset when the app restarts.
+`YUGIOH_RAG_DEMO_DAILY_LIMIT` (default 200 in total). Both reset when the app restarts, and a
+changed value only takes effect after **Reboot app**: saving secrets doesn't restart the app.
 
 A "visitor" is the address in `X-Forwarded-For` at position `-YUGIOH_RAG_TRUSTED_PROXIES`
 (default 1: the entry the one proxy in front of the app appended). Entries before it come from
@@ -165,5 +166,6 @@ Rebuild it, repeat steps 1 and 2 with a new release tag, update `YUGIOH_RAG_INDE
 - **No answers, only sources**: `LLM_API_KEY` is missing or invalid, the daily cap was reached,
   or the DeepSeek balance ran out (HTTP 402 in the logs; top up). The sidebar shows the questions
   left today.
-- **Default Streamlit colors instead of the dark gold theme**: Cloud didn't read
-  `.streamlit/config.toml` from the repo root. Copy it to `deploy/streamlit/.streamlit/config.toml`.
+- **Default Streamlit colors instead of the dark "Chain Resolution" theme (near-black with a red
+  accent)**: Cloud didn't read `.streamlit/config.toml` from the repo root. Copy it to
+  `deploy/streamlit/.streamlit/config.toml`.

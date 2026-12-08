@@ -39,6 +39,10 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   dependency change, regenerate `deploy/streamlit/requirements.txt` (command in that guide; CI checks it).
 - `--k` (search/ask/chat/eval) defaults to 5 rulebook hits and 4 per card source; `--k N` sets N
   for every source.
+- Eval helpers (`tools/`, offline except replay, which needs the local index):
+  `uv run python -m tools.pool_runs RUN.json...` (per-run, pooled and per-category scores),
+  `uv run python -m tools.replay_followups FOLLOWUPS_RUN.json...` (saved rewrites through today's
+  retrieval), `uv run python -m tools.verdict_drift eval/runs` (re-score saved verdicts)
 
 ## Stack
 - Python >=3.12, uv for packages and environments, pytest, ruff, mypy (strict).
@@ -90,6 +94,9 @@ has an LLM answer from them. The LLM provider is designed to be swappable.
   leak, inject, benign). Frozen; one recorded item-bug fix (see `docs/specs/demo-hardening.md`)
 - `eval/followups.jsonl` - hand-labeled follow-up conversations (`kind`, 1-3 `history` questions,
   the scored follow-up, labels). Frozen; see `docs/specs/chat-history.md`
+- Every frozen eval file is blocked from editing by the protect_files hook
+  (`.claude/hooks/config.json`) and hash-checked by `tests/test_frozen_eval.py`
+- `tools/` - eval helper scripts (type-checked and tested like `src/`)
 - `src/yugioh_rag/ingestion/` - fetch (network, `fetch.py`) and chunk (offline) the rulebook,
   card text, and card rulings; `pipeline.py` writes `chunks.jsonl`
 - `src/yugioh_rag/retrieval/` - embed, index (Chroma), and search chunks
@@ -119,3 +126,25 @@ test command and its latest result, and any failed approaches to avoid.
 
 ## Lessons learned
 <!-- Added with /add-rule when Claude makes a mistake. One line each. Prune often. -->
+- Write helper code to a file with the Write tool; inline Python in bash quotes or heredocs
+  mangled `\b` and other backslashes 3 times.
+- Helper scripts go in `tools/` with a test, never only in the scratchpad (lost and rewritten in
+  every tuning round).
+- Judge a retrieval change's effect on follow-ups with `tools.replay_followups` on saved runs,
+  never with new live runs (LLM rewrite variance moves the number).
+- After changing verdict parsing or any scorer, run `tools.verdict_drift eval/runs` and test the
+  scorer on the no-hits and refusal replies (round 2 shipped 5/9 for a real 4/9).
+- A retrieval miss on a blind set becomes a dev-set question before the next round. Don't drop a
+  fix because the dev set lacks the case (the 0.30 cutoff waited two rounds).
+- Before writing a spec, run a read-only probe on the real index or code path showing the change
+  can reach its target (common-word-names and round-3 spec 2 failed this).
+- When a prompt-wording fix misses its gate, read the failing answers for the cause before trying
+  a second wording (polarity and everyday-words each used two wordings, both reverted).
+- Never write a URL, vendor limit or result number into docs without checking it this session:
+  open the live URL, quote numbers from the run file or spec Result (wrong demo URL, "monthly
+  spend limit" and a 41/49 vs 41/40 baseline all shipped).
+- Dates in notes and docs are UTC, from `date -u`; say "UTC" when the local date differs.
+- Streamlit Cloud: a push to main or a secrets change takes effect only after Reboot app. After a
+  live test, revert test settings and reboot (a 2/hour limit stayed live).
+- Merging stacked PRs: never `gh pr merge --delete-branch`; retarget the next PR first (it closed
+  #6).

@@ -25,8 +25,14 @@
   },
 
   "_protected_paths": "Glob patterns (relative to the project root) Claude may not edit. Secrets, lockfiles and .git are always protected.",
+  "_protected_paths_frozen_eval": "The frozen eval sets (CLAUDE.md). tests/test_frozen_eval.py also checks their hashes.",
   "protected_paths": [
     ".github/workflows/**",
-    "migrations/**"
+    "migrations/**",
+    "eval/hard.jsonl",
+    "eval/lockbox*.jsonl",
+    "eval/lockbox_*_sealed.txt",
+    "eval/redteam.jsonl",
+    "eval/followups.jsonl"
   ]
 }

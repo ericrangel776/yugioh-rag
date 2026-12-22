@@ -17,3 +17,6 @@ paths:
   wrong, stop and explain why to the user.
 - No network or real API calls in unit tests; mock them at the boundary.
 - Tests must be deterministic: no sleeps, fixed seeds, no dependence on test order.
+- The Stop hook's test guard backs up the "never weaken" rule: removed assertions, new
+  skip/only markers or deleted test files since the session started block you once, then
+  warn the user.

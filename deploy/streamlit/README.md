@@ -155,6 +155,20 @@ After a merge to `main`, the logs show "Updated app!", but the app keeps running
 Rebuild it, repeat steps 1 and 2 with a new release tag, update `YUGIOH_RAG_INDEX_URL` and
 `YUGIOH_RAG_INDEX_SHA256` in the app's secrets, then **Reboot app**.
 
+## Runbook
+
+The live app is <https://yugioh-rules-assistant.streamlit.app/>. Check each step below on the live
+app: ask one question and read the logs under **Manage app** (no errors, no secrets).
+
+| When | Then |
+|---|---|
+| A merge to `main` changes `src/` | **Reboot app** (see Updating the code), then check. |
+| A secret is added, changed or removed | **Reboot app**: saving secrets doesn't restart the app. |
+| A live test used temporary settings (a low `YUGIOH_RAG_DEMO_HOURLY_LIMIT`, say) | Before you finish: remove them, **Reboot app**, and check the sidebar shows the normal hourly limit. A 2-per-hour test limit once stayed live because the reboot was skipped. |
+| The app's name or URL changes in Streamlit | Update the "Try it" link in `README.md` and the Result in `docs/specs/web-demo.md`, then open the new URL. The README once shipped with the wrong one. |
+| The index token is a week from expiring | Rotate it (step 3). Its expiry date is under GitHub, Settings, Developer settings, Fine-grained tokens. |
+| Answers stop but sources still show | See Troubleshooting ("No answers, only sources"). |
+
 ## Troubleshooting
 
 - **"Oh no." / the app restarts in a loop**: probably out of memory, since Community Cloud's

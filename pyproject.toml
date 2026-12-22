@@ -49,7 +49,7 @@ testpaths = ["tests"]
 
 [tool.mypy]
 strict = true
-files = ["src"]
+files = ["src", "tools"]
 
 # rank-bm25 ships no type hints (fastembed and chromadb are typed).
 [[tool.mypy.overrides]]

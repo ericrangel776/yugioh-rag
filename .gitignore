@@ -35,3 +35,4 @@ data/models/
 
 # Eval run outputs (eval --out)
 eval/runs/
+.claude/traces/

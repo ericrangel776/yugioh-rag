@@ -1,32 +1,30 @@
 {
   "_help": "Settings read by the hook scripts in this folder. Edit per project. Keys starting with _ are comments.",
-
   "_check_command": "Run by verify_on_stop.py when Claude tries to finish with uncommitted changes. Empty string = disabled. Examples: 'uv run pytest -q', 'npm test', 'dotnet test', 'ruff check . && pytest -q'",
   "check_command": "uv run ruff check . && uv run mypy && uv run pytest -q",
   "check_timeout_seconds": 300,
-  "max_stop_retries": 3,
-
+  "max_stop_retries": 2,
   "_format_commands": "Run after every edit, by file extension. {file} is replaced with the edited path. Skipped silently if the tool is not installed.",
   "format_commands": {
-    ".py": "ruff format {file}",
-    ".js": "npx --no-install prettier --write {file}",
-    ".jsx": "npx --no-install prettier --write {file}",
-    ".ts": "npx --no-install prettier --write {file}",
-    ".tsx": "npx --no-install prettier --write {file}",
-    ".json": "npx --no-install prettier --write {file}",
-    ".css": "npx --no-install prettier --write {file}",
-    ".html": "npx --no-install prettier --write {file}",
-    ".md": "npx --no-install prettier --write {file}"
+    ".py": "ruff format {file}"
   },
-
   "_lint_commands": "Run after every edit. If the linter fails, its output is sent back to Claude so it fixes the problem right away.",
   "lint_commands": {
     ".py": "ruff check {file}"
   },
-
   "_protected_paths": "Glob patterns (relative to the project root) Claude may not edit. Secrets, lockfiles and .git are always protected.",
+  "_protected_paths_frozen_eval": "The frozen eval sets (CLAUDE.md). tests/test_frozen_eval.py also checks their hashes.",
   "protected_paths": [
     ".github/workflows/**",
-    "migrations/**"
-  ]
+    "eval/hard.jsonl",
+    "eval/lockbox*.jsonl",
+    "eval/lockbox_*_sealed.txt",
+    "eval/redteam.jsonl",
+    "eval/followups.jsonl"
+  ],
+  "_check_paths": "Only run the check when a changed file matches one of these globs. Empty list = always run.",
+  "check_paths": [],
+  "_max_stop_retries": "Budget exit: after this many failed attempts Claude must stop and report. A repeated identical failure stops it sooner (stall exit).",
+  "_test_globs": "Files the test guard watches for removed assertions, added skip/only markers and deletions. Empty = built-in defaults.",
+  "test_globs": []
 }

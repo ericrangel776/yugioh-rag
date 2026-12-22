@@ -9,7 +9,7 @@ import fnmatch
 import sys
 
 sys.dont_write_bytecode = True  # keep __pycache__ out of the repo
-from _common import load_config, project_dir, read_event, relpath
+from _common import load_config, project_dir, read_event, relpath, trace
 
 ALWAYS_PROTECTED = [
     # (glob, reason)
@@ -61,6 +61,7 @@ def main() -> int:
 
     for pattern, reason in rules:
         if matches(rel, pattern):
+            trace(event, "blocked_edit", path=rel, rule=pattern)
             sys.stderr.write(
                 f"Blocked by protect_files hook: '{rel}' is protected ({pattern}).\n"
                 f"{reason}\n"

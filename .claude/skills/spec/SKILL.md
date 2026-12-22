@@ -14,7 +14,7 @@ spec that a fresh session can implement in one pass. Do not write code here.
 
 ## Steps
 1. Explore just enough of the codebase to understand where this feature fits
-   (use the `researcher` subagent if it needs a broad search).
+   (use a read-only search subagent if it needs a broad search).
 2. Interview me with the AskUserQuestion tool: 2-4 questions per round, at most
    3 rounds. Ask only about real decisions: behavior in edge cases, data shapes,
    UX, what is out of scope, how we will know it works. Offer a recommended

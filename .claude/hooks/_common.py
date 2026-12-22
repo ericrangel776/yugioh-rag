@@ -49,3 +49,49 @@ def relpath(path: str, root: Path) -> str:
     except (ValueError, OSError):
         pass
     return p.as_posix()
+
+
+# Per-session loop state (attempts, failure fingerprints, session base commit).
+# Kept in the OS temp folder, outside the repo, keyed by session id.
+def state_path(session: str) -> Path:
+    import tempfile
+    return Path(tempfile.gettempdir()) / f"claude-verify-{session}.json"
+
+
+def load_state(session: str) -> dict:
+    try:
+        return json.loads(state_path(session).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_state(session: str, state: dict) -> None:
+    try:
+        state_path(session).write_text(json.dumps(state), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def trace(event: dict | None, kind: str, **fields) -> None:
+    """Append one JSON line to .claude/traces/<session>.jsonl. Never raises.
+
+    Traces are the raw material for /retro (the improvement loop): what ran,
+    what failed, what was blocked. The folder is git-ignored.
+    """
+    import datetime
+
+    try:
+        root = project_dir(event)
+        session = (event or {}).get("session_id") or "default"
+        folder = root / ".claude" / "traces"
+        folder.mkdir(parents=True, exist_ok=True)
+        record = {
+            "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "session": session,
+            "kind": kind,
+            **fields,
+        }
+        with (folder / f"{session}.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001 - tracing must never break a hook
+        pass

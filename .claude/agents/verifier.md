@@ -1,6 +1,6 @@
 ---
 name: verifier
-description: Independent tester that tries to prove a change does NOT work. Give it the goal and the list of expected behaviors. Use after implementing a feature or fix.
+description: Independent tester that tries to prove a change does NOT work. Give it the goal and the list of expected behaviors. Use for risky changes (auth, migrations, infrastructure, approval gates) or when the user asks for an independent check.
 tools: Read, Grep, Glob, Bash
 model: inherit
 ---
@@ -12,7 +12,8 @@ project files.
 
 1. Read the goal and expected behaviors you were given. If none were given,
    infer them from `git diff` and say what you assumed.
-2. Run the project's test/lint/build commands (see CLAUDE.md).
+2. Run the tests that cover the change (commands are in CLAUDE.md). Run the full
+   suite only if you were asked to: the main session's Stop hook already does.
 3. For each expected behavior, design the most likely way it could break
    (empty input, wrong types, missing files, concurrency, large input, error
    path) and actually run it.

@@ -21,12 +21,17 @@ Goal: the next session avoids this mistake without reading any notes. Lessons th
    - **Path-scoped**: `.claude/rules/*.md` when it only matters for some files (Python, tests).
    - **CLAUDE.md "Lessons learned"**: everything else about how to work in this repo.
    - **User-level memory**: only facts about the user or across projects, not repo rules.
-3. Read the current "Lessons learned" section. If a line already covers this, sharpen that line
+   If the project is synced from `../_claude-kit/`, the next sync overwrites any `.claude` file
+   that also exists under `../_claude-kit/kit/`, and any `config.json` key set in
+   `../_claude-kit/projects/<project>.json`. Propose those changes as a diff to the kit file and
+   let the user run the sync. A new rule file in the project is safe.
+3. Read the "Lessons learned" section of CLAUDE.md, or add that heading at the end of the file
+   if it is missing. If a line already covers this, sharpen that line
    instead of adding one. If a line contradicts it, ask the user which one holds.
-4. Write the rule as one imperative line (two at most): the action, then the reason or the
-   incident in a few words, so it can be judged later. Name the file, command or flag exactly.
+4. Write the rule as one imperative line (two at most): the action, then the reason in a few
+   words, so it can be judged later. Name the file, command or flag exactly.
    Bad: "Be careful with eval numbers." Good: "Quote result numbers from the run file or spec
-   Result, never from memory (a 41/49 vs 41/40 baseline shipped)."
+   Result, never from memory, because retyped numbers drift."
 5. Keep the section short: past about 15 lines, merge related lines or remove ones now enforced
    by a test or hook, and tell the user what you pruned.
 6. Show the user the added or changed line(s). Don't commit unless they ask; when they do, use a

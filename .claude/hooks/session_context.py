@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True  # keep __pycache__ out of the repo
-from _common import project_dir, read_event
+from _common import load_state, project_dir, read_event, save_state, trace
 
 MAX_STATUS_LINES = 20
 MAX_NOTES_CHARS = 2500
@@ -30,6 +30,16 @@ def main() -> int:
     event = read_event()
     root = project_dir(event)
     lines = ["## Session briefing (from .claude/hooks/session_context.py)"]
+
+    # Remember the commit this session started on, so verify_on_stop.py checks every
+    # change made in the session - including changes Claude already committed.
+    session = event.get("session_id", "default")
+    state = load_state(session)
+    head = git(root, "rev-parse", "HEAD")
+    if head and not state.get("base"):
+        state["base"] = head
+        save_state(session, state)
+    trace(event, "session_start", source=event.get("source"), head=head[:10])
 
     branch = git(root, "branch", "--show-current")
     if branch:
